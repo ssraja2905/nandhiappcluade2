@@ -1,0 +1,12 @@
+<!-- Optional: dark native launch screen so there is no white flash before the
+     Compose splash starts. Needs: implementation("androidx.core:core-splashscreen:1.0.1")
+     Put this in res/values/themes.xml and set it as your Activity theme in
+     AndroidManifest.xml (android:theme="@style/Theme.NandhiApp.Starting").
+     In MainActivity.onCreate, call installSplashScreen() BEFORE super.onCreate(). -->
+<resources>
+    <style name="Theme.NandhiApp.Starting" parent="Theme.SplashScreen">
+        <item name="windowSplashScreenBackground">#050505</item>
+        <item name="windowSplashScreenAnimatedIcon">@android:color/transparent</item>
+        <item name="postSplashScreenTheme">@style/Theme.YourExistingAppTheme</item>
+    </style>
+</resources>

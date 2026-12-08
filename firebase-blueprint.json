@@ -1,0 +1,573 @@
+{
+  "projectId": "gen-lang-client-0089704135",
+  "projectNumber": "643903458507",
+  "databaseId": "ai-studio-android-remixnew-c3c03e62-281a-4197-b9c2-26b80f2627d8",
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated user account linked 1:1 between Google email and mobile phone.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID matching the document ID" },
+        "name": { "type": "string", "description": "Full display name (1-120 characters)" },
+        "email": { "type": "string", "format": "email", "description": "Verified email address" },
+        "phone": { "type": "string", "description": "Mobile phone number" },
+        "role": { "type": "string", "enum": ["CUSTOMER", "WORKSHOP_PARTNER", "ADMIN"], "description": "Access role; ADMIN cannot be self-assigned" },
+        "workshopId": { "type": "string", "description": "Linked workshop document ID for partner accounts" },
+        "workshopName": { "type": "string", "description": "Optional workshop name captured during partner onboarding" },
+        "authProvider": { "type": "string", "enum": ["GOOGLE", "PHONE", "APPLE", "EMAIL_PASSWORD"] },
+        "profileImage": { "type": "string", "description": "Profile avatar URL (max 2048 chars)" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Immutable creation timestamp set via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last modification timestamp set via FieldValue.serverTimestamp()" }
+      },
+      "required": ["uid", "name", "role", "createdAt", "updatedAt"]
+    },
+    "Vehicle": {
+      "description": "User garage vehicle (Car, Bike, SUV, Commercial) synced in real time across devices.",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "make": { "type": "string" },
+        "model": { "type": "string" },
+        "year": { "type": "integer" },
+        "type": { "type": "string", "enum": ["CAR", "SUV", "BIKE", "COMMERCIAL"] },
+        "fuelType": { "type": "string", "enum": ["PETROL", "DIESEL", "CNG", "EV", "HYBRID"] },
+        "regNumber": { "type": "string" },
+        "tyreSize": { "type": "string" },
+        "odometerKm": { "type": "integer" },
+        "lastServiceDate": { "type": "string" },
+        "insuranceExpiryDate": { "type": "string" },
+        "pollutionExpiryDate": { "type": "string" },
+        "isDefault": { "type": "boolean" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["id", "userId", "make", "model", "regNumber", "type"]
+    },
+    "Booking": {
+      "description": "Customer service booking synchronized between Customer app and Workshop Partner portal.",
+      "properties": {
+        "id": { "type": "string" },
+        "bookingNumber": { "type": "string" },
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "customerPhone": { "type": "string" },
+        "workshopId": { "type": "string" },
+        "workshopName": { "type": "string" },
+        "scheduledDate": { "type": "string" },
+        "scheduledTimeSlot": { "type": "string" },
+        "status": { "type": "string" },
+        "totalAmount": { "type": "integer" },
+        "isPaid": { "type": "boolean" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["id", "bookingNumber", "customerId", "workshopId", "status"]
+    },
+    "Workshop": {
+      "title": "Workshop",
+      "description": "Workshop marketplace listing including contact info, location, operating hours, availability slots, and partner metadata.",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Workshop business name (2-120 characters)" },
+        "ownerName": { "type": "string", "description": "Workshop owner full name" },
+        "ownerUserId": { "type": "string", "description": "Immutable Firebase Auth UID of the workshop owner" },
+        "phone": { "type": "string", "description": "Primary workshop contact number" },
+        "email": { "type": "string", "format": "email", "description": "Workshop contact email" },
+        "address": { "type": "string", "description": "Street address" },
+        "locality": { "type": "string", "description": "Neighborhood or locality" },
+        "city": { "type": "string", "description": "City name" },
+        "state": { "type": "string", "description": "State name" },
+        "pincode": { "type": "string", "description": "Postal code" },
+        "latitude": { "type": "number", "description": "WGS84 latitude (-90..90)" },
+        "longitude": { "type": "number", "description": "WGS84 longitude (-180..180)" },
+        "geohash": { "type": "string", "description": "Geohash for nearby lookup" },
+        "rating": { "type": "number", "description": "Average rating (0..5)" },
+        "reviewCount": { "type": "integer", "description": "Total customer review count" },
+        "startingPrice": { "type": "integer", "description": "Minimum service price in INR" },
+        "isVerified": { "type": "boolean", "description": "Admin-verified workshop badge" },
+        "isOpen": { "type": "boolean", "description": "Current live open/closed toggle" },
+        "isActive": { "type": "boolean", "description": "Whether workshop is active on marketplace" },
+        "isDoorstepAvailable": { "type": "boolean", "description": "Whether doorstep pickup/service is offered" },
+        "openingHours": { "type": "string", "description": "Operating hours display label" },
+        "weeklyHolidays": { "type": "string", "description": "Weekly off display label" },
+        "about": { "type": "string", "description": "Workshop description (max 2000 chars)" },
+        "amenities": { "type": "array", "description": "Bounded list of workshop amenities (max 30)" },
+        "categories": { "type": "array", "description": "Bounded list of supported service category IDs (max 30)" },
+        "gstNumber": { "type": "string", "description": "GSTIN registration number" },
+        "upiId": { "type": "string", "description": "Workshop UPI handle for direct settlement" },
+        "approvalStatus": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "availableTimeSlots": { "type": "array", "description": "Configured booking time slots (max 32)" },
+        "disabledTimeSlots": { "type": "array", "description": "Temporarily blocked booking time slots (max 32)" },
+        "workingDays": { "type": "array", "description": "Operating days of week (max 7)" },
+        "holidayDates": { "type": "array", "description": "Scheduled closure dates (max 60)" },
+        "isProEnabled": { "type": "boolean" },
+        "isShopEnabled": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Immutable creation timestamp set via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last modification timestamp set via FieldValue.serverTimestamp()" }
+      },
+      "required": ["name", "ownerUserId", "approvalStatus", "createdAt", "updatedAt"]
+    },
+    "WorkshopService": {
+      "title": "WorkshopService",
+      "description": "Individual automotive service offered under a workshop subcollection (/workshops/{workshopId}/services/{serviceId}).",
+      "type": "object",
+      "properties": {
+        "workshopId": { "type": "string", "description": "Parent workshop document ID" },
+        "categoryId": { "type": "string", "description": "Platform service category ID" },
+        "name": { "type": "string", "description": "Service name (2-120 characters)" },
+        "description": { "type": "string", "description": "Service scope and inclusions (max 1000 chars)" },
+        "durationMinutes": { "type": "integer", "description": "Estimated service duration in minutes (5..14400)" },
+        "standardPrice": { "type": "integer", "description": "Standard list price in INR (>= 0)" },
+        "offerPrice": { "type": "integer", "description": "Optional promotional price in INR (<= standardPrice)" },
+        "effectivePrice": { "type": "integer", "description": "Resolved customer-facing price in INR" },
+        "isAvailable": { "type": "boolean", "description": "Whether service is bookable" },
+        "approvalStatus": { "type": "string", "enum": ["PENDING", "APPROVED", "REJECTED"] },
+        "rejectionReason": { "type": "string", "description": "Optional admin rejection note" },
+        "isDeleted": { "type": "boolean", "description": "Soft-delete flag preserving booking history" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Immutable creation timestamp set via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last modification timestamp set via FieldValue.serverTimestamp()" }
+      },
+      "required": ["workshopId", "categoryId", "name", "durationMinutes", "standardPrice", "isAvailable", "approvalStatus", "createdAt", "updatedAt"]
+    },
+    "PlatformService": {
+      "title": "PlatformService",
+      "description": "Top-level platform service category catalog managed by admins (/services/{serviceId}).",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "description": "Category display name (2-100 characters)" },
+        "iconName": { "type": "string", "description": "Icon token identifier" },
+        "description": { "type": "string", "description": "Short category description (max 500 chars)" },
+        "startingPrice": { "type": "integer", "description": "Starting marketplace price in INR (>= 0)" },
+        "isPopular": { "type": "boolean", "description": "Whether highlighted as popular" },
+        "isActive": { "type": "boolean", "description": "Whether visible to customers" },
+        "sortOrder": { "type": "integer", "description": "Display ordering index (0..1000)" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Immutable creation timestamp set via FieldValue.serverTimestamp()" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Last modification timestamp set via FieldValue.serverTimestamp()" }
+      },
+      "required": ["name", "startingPrice", "isActive", "createdAt", "updatedAt"]
+    },
+    "WorkshopCustomer": {
+      "description": "Workshop CRM customer directory record.",
+      "properties": {
+        "id": { "type": "string" },
+        "workshopId": { "type": "string" },
+        "name": { "type": "string" },
+        "phone": { "type": "string" },
+        "loyaltyTier": { "type": "string" }
+      },
+      "required": ["id", "workshopId", "name"]
+    },
+    "ServiceReminderLead": {
+      "description": "Workshop CRM service follow-up and reminder lead.",
+      "properties": {
+        "id": { "type": "string" },
+        "workshopId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "workshopId", "customerName"]
+    },
+    "CustomerInquiryLead": {
+      "description": "Workshop CRM sales and quote inquiry lead.",
+      "properties": {
+        "id": { "type": "string" },
+        "workshopId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "stage": { "type": "string" }
+      },
+      "required": ["id", "workshopId", "customerName"]
+    },
+    "CustomerFeedbackRecord": {
+      "description": "Workshop CRM customer review and reply record.",
+      "properties": {
+        "id": { "type": "string" },
+        "workshopId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "rating": { "type": "integer" }
+      },
+      "required": ["id", "workshopId", "rating"]
+    },
+    "WorkshopBay": {
+      "description": "Workshop ERP physical service bay allocation.",
+      "properties": {
+        "id": { "type": "string" },
+        "workshopId": { "type": "string" },
+        "bayNumber": { "type": "integer" },
+        "name": { "type": "string" },
+        "isOccupied": { "type": "boolean" }
+      },
+      "required": ["id", "workshopId", "name"]
+    },
+    "SparePartInventoryItem": {
+      "description": "Workshop ERP spares and consumables SKU item.",
+      "properties": {
+        "id": { "type": "string" },
+        "workshopId": { "type": "string" },
+        "sku": { "type": "string" },
+        "name": { "type": "string" },
+        "stockQuantity": { "type": "integer" }
+      },
+      "required": ["id", "workshopId", "name", "stockQuantity"]
+    },
+    "JobCard": {
+      "description": "Workshop ERP live floor job card.",
+      "properties": {
+        "id": { "type": "string" },
+        "jobCardNumber": { "type": "string" },
+        "workshopId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "stage": { "type": "string" },
+        "totalEstimatedCost": { "type": "integer" }
+      },
+      "required": ["id", "jobCardNumber", "workshopId", "stage"]
+    },
+    "StockMovement": {
+      "description": "Immutable Workshop ERP inventory stock ledger entry.",
+      "properties": {
+        "id": { "type": "string" },
+        "workshopId": { "type": "string" },
+        "partId": { "type": "string" },
+        "type": { "type": "string" },
+        "qty": { "type": "integer" }
+      },
+      "required": ["id", "workshopId", "partId", "type", "qty"]
+    },
+    "Supplier": {
+      "description": "Workshop ERP spare parts supplier record.",
+      "properties": {
+        "id": { "type": "string" },
+        "workshopId": { "type": "string" },
+        "name": { "type": "string" },
+        "balancePayable": { "type": "integer" }
+      },
+      "required": ["id", "workshopId", "name"]
+    },
+    "PurchaseOrder": {
+      "description": "Workshop ERP supplier purchase order.",
+      "properties": {
+        "id": { "type": "string" },
+        "poNumber": { "type": "string" },
+        "workshopId": { "type": "string" },
+        "supplierId": { "type": "string" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "poNumber", "workshopId", "supplierId"]
+    },
+    "GoodsReceipt": {
+      "description": "Workshop ERP goods receipt note (GRN) against PO.",
+      "properties": {
+        "id": { "type": "string" },
+        "grnNumber": { "type": "string" },
+        "workshopId": { "type": "string" },
+        "purchaseOrderId": { "type": "string" }
+      },
+      "required": ["id", "grnNumber", "workshopId", "purchaseOrderId"]
+    },
+    "SupplierPayment": {
+      "description": "Workshop ERP payment to supplier.",
+      "properties": {
+        "id": { "type": "string" },
+        "workshopId": { "type": "string" },
+        "supplierId": { "type": "string" },
+        "amount": { "type": "integer" }
+      },
+      "required": ["id", "workshopId", "supplierId", "amount"]
+    },
+    "WorkshopExpense": {
+      "description": "Workshop ERP operational expense ledger.",
+      "properties": {
+        "id": { "type": "string" },
+        "workshopId": { "type": "string" },
+        "title": { "type": "string" },
+        "amount": { "type": "integer" }
+      },
+      "required": ["id", "workshopId", "title", "amount"]
+    },
+    "Estimate": {
+      "description": "Digital service estimate attached to a JobCard.",
+      "properties": {
+        "id": { "type": "string" },
+        "workshopId": { "type": "string" },
+        "jobCardId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "status": { "type": "string" },
+        "total": { "type": "integer" }
+      },
+      "required": ["id", "workshopId", "jobCardId", "status"]
+    },
+    "Invoice": {
+      "description": "Tax invoice generated from JobCard or Booking.",
+      "properties": {
+        "invoiceNumber": { "type": "string" },
+        "workshopId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "grandTotal": { "type": "integer" },
+        "isPaid": { "type": "boolean" }
+      },
+      "required": ["invoiceNumber", "workshopId", "grandTotal"]
+    },
+    "Payment": {
+      "description": "Recorded customer payment receipt.",
+      "properties": {
+        "id": { "type": "string" },
+        "workshopId": { "type": "string" },
+        "customerId": { "type": "string" },
+        "invoiceId": { "type": "string" },
+        "amount": { "type": "integer" }
+      },
+      "required": ["id", "workshopId", "invoiceId", "amount"]
+    },
+    "WorkshopEmployee": {
+      "description": "Workshop HRMS staff member profile.",
+      "properties": {
+        "id": { "type": "string" },
+        "workshopId": { "type": "string" },
+        "name": { "type": "string" },
+        "role": { "type": "string" },
+        "isActive": { "type": "boolean" }
+      },
+      "required": ["id", "workshopId", "name", "role"]
+    },
+    "DailyAttendanceRecord": {
+      "description": "Workshop HRMS daily check-in/attendance record.",
+      "properties": {
+        "id": { "type": "string" },
+        "workshopId": { "type": "string" },
+        "employeeId": { "type": "string" },
+        "date": { "type": "string" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "workshopId", "employeeId", "date", "status"]
+    },
+    "LeaveApplication": {
+      "description": "Workshop HRMS employee leave application.",
+      "properties": {
+        "id": { "type": "string" },
+        "workshopId": { "type": "string" },
+        "employeeId": { "type": "string" },
+        "status": { "type": "string" }
+      },
+      "required": ["id", "workshopId", "employeeId", "status"]
+    },
+    "AuditEvent": {
+      "description": "Immutable workshop operations audit log entry.",
+      "properties": {
+        "id": { "type": "string" },
+        "workshopId": { "type": "string" },
+        "who": { "type": "string" },
+        "action": { "type": "string" },
+        "entityType": { "type": "string" },
+        "entityId": { "type": "string" }
+      },
+      "required": ["id", "workshopId", "who", "action"]
+    },
+    "OdometerReading": {
+      "description": "Vehicle odometer history record.",
+      "properties": {
+        "id": { "type": "string" },
+        "customerId": { "type": "string" },
+        "workshopId": { "type": "string" },
+        "vehicleId": { "type": "string" },
+        "km": { "type": "integer" }
+      },
+      "required": ["id", "vehicleId", "km"]
+    },
+    "Product": {
+      "description": "Online store automotive product managed by admin.",
+      "properties": {
+        "id": { "type": "string" },
+        "productCode": { "type": "string" },
+        "name": { "type": "string" },
+        "slug": { "type": "string" },
+        "brand": { "type": "string" },
+        "categoryId": { "type": "string" },
+        "categoryName": { "type": "string" },
+        "shortDescription": { "type": "string" },
+        "description": { "type": "string" },
+        "price": { "type": "number" },
+        "mrp": { "type": "number" },
+        "gstRate": { "type": "number" },
+        "priceIncludesGst": { "type": "boolean" },
+        "hsnCode": { "type": "string" },
+        "stockQty": { "type": "integer" },
+        "lowStockThreshold": { "type": "integer" },
+        "maxOrderQuantity": { "type": "integer" },
+        "status": { "type": "string", "enum": ["draft", "active", "inactive", "archived"] },
+        "isFeatured": { "type": "boolean" },
+        "isDeal": { "type": "boolean" },
+        "isBestSeller": { "type": "boolean" },
+        "isNewArrival": { "type": "boolean" },
+        "imageUrls": { "type": "array" },
+        "thumbnailUrl": { "type": "string" },
+        "specifications": { "type": "array" },
+        "compatibleVehicles": { "type": "array" },
+        "warrantyText": { "type": "string" },
+        "returnPolicyText": { "type": "string" },
+        "deliveryEstimateText": { "type": "string" },
+        "ratingAvg": { "type": "number" },
+        "reviewCount": { "type": "integer" },
+        "version": { "type": "integer" },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" },
+        "createdBy": { "type": "string" },
+        "updatedBy": { "type": "string" }
+      },
+      "required": ["id", "productCode", "name", "slug", "brand", "categoryId", "price", "mrp", "gstRate", "stockQty", "status", "version"]
+    },
+    "ProductCategory": {
+      "description": "Shop product category managed by admin.",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "slug": { "type": "string" },
+        "iconName": { "type": "string" },
+        "sortOrder": { "type": "integer" },
+        "isActive": { "type": "boolean" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["id", "name", "slug", "isActive"]
+    },
+    "Banner": {
+      "description": "Shop promotional carousel banner managed by admin.",
+      "properties": {
+        "id": { "type": "string" },
+        "title": { "type": "string" },
+        "subtitle": { "type": "string" },
+        "imageUrl": { "type": "string" },
+        "actionType": { "type": "string", "enum": ["CATEGORY", "PRODUCT", "SEARCH", "NONE"] },
+        "actionTarget": { "type": "string" },
+        "badgeText": { "type": "string" },
+        "sortOrder": { "type": "integer" },
+        "active": { "type": "boolean" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["id", "title", "active"]
+    },
+    "Cart": {
+      "description": "Signed-in customer shopping cart document (product IDs, variants, quantities only; server prices authoritatively).",
+      "properties": {
+        "uid": { "type": "string" },
+        "items": { "type": "array" },
+        "couponCode": { "type": "string" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["uid", "items"]
+    },
+    "Wishlist": {
+      "description": "Signed-in customer saved wishlist product IDs.",
+      "properties": {
+        "uid": { "type": "string" },
+        "productIds": { "type": "array" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["uid", "productIds"]
+    },
+    "DeliveryAddress": {
+      "description": "Customer saved delivery address under addresses/{uid}/items.",
+      "properties": {
+        "id": { "type": "string" },
+        "uid": { "type": "string" },
+        "label": { "type": "string" },
+        "recipientName": { "type": "string" },
+        "phone": { "type": "string" },
+        "line1": { "type": "string" },
+        "line2": { "type": "string" },
+        "landmark": { "type": "string" },
+        "city": { "type": "string" },
+        "state": { "type": "string" },
+        "pincode": { "type": "string" },
+        "isDefault": { "type": "boolean" }
+      },
+      "required": ["id", "uid", "recipientName", "phone", "line1", "city", "pincode"]
+    },
+    "ShopOrder": {
+      "description": "Server-authoritative customer online store order with frozen line items, GST breakup, and payment status.",
+      "properties": {
+        "id": { "type": "string" },
+        "orderNumber": { "type": "string" },
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "customerPhone": { "type": "string" },
+        "items": { "type": "array" },
+        "subtotal": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "couponCode": { "type": "string" },
+        "gstAmount": { "type": "number" },
+        "deliveryCharge": { "type": "number" },
+        "totalAmount": { "type": "number" },
+        "deliveryAddress": { "type": "object" },
+        "status": { "type": "string" },
+        "paymentStatus": { "type": "string" },
+        "razorpayOrderId": { "type": "string" },
+        "razorpayPaymentId": { "type": "string" },
+        "invoiceNumber": { "type": "string" },
+        "invoiceUrl": { "type": "string" },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["id", "orderNumber", "customerId", "items", "totalAmount", "status", "paymentStatus"]
+    },
+    "ShopConfig": {
+      "description": "Global online store delivery rates, policies, and seller tax metadata.",
+      "properties": {
+        "id": { "type": "string" },
+        "freeDeliveryThreshold": { "type": "number" },
+        "standardDeliveryCharge": { "type": "number" },
+        "expressDeliveryCharge": { "type": "number" },
+        "standardDeliveryEta": { "type": "string" },
+        "expressDeliveryEta": { "type": "string" },
+        "defaultReturnPolicyText": { "type": "string" },
+        "defaultWarrantyText": { "type": "string" },
+        "sellerLegalName": { "type": "string" },
+        "sellerGstin": { "type": "string" }
+      },
+      "required": ["id", "freeDeliveryThreshold", "standardDeliveryCharge"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": { "schema": "User", "description": "User profiles" },
+    "/users/{userId}/devices/{deviceId}": { "description": "FCM push tokens per user" },
+    "/phone_mappings/{phone}": { "description": "1-to-1 mobile-to-email binding registry" },
+    "/email_mappings/{emailHash}": { "description": "1-to-1 email-to-mobile binding registry" },
+    "/vehicles/{vehicleId}": { "schema": "Vehicle", "description": "User garage vehicles (Car, Bike, SUV, Commercial)" },
+    "/odometerReadings/{readingId}": { "schema": "OdometerReading", "description": "Vehicle odometer history" },
+    "/bookings/{bookingId}": { "schema": "Booking", "description": "Customer and workshop service bookings" },
+    "/workshops/{workshopId}": { "schema": "Workshop", "description": "Workshops, offers, operating hours, and availability slot toggles" },
+    "/workshops/{workshopId}/services/{serviceId}": { "schema": "WorkshopService", "description": "Individual automotive services offered by a workshop" },
+    "/services/{serviceId}": { "schema": "PlatformService", "description": "Top-level platform service categories managed by admins" },
+    "/workshopCustomers/{customerId}": { "schema": "WorkshopCustomer", "description": "Workshop CRM customer directory" },
+    "/serviceReminderLeads/{reminderId}": { "schema": "ServiceReminderLead", "description": "Workshop CRM reminder leads" },
+    "/customerInquiries/{inquiryId}": { "schema": "CustomerInquiryLead", "description": "Workshop CRM inquiry leads" },
+    "/customerFeedbacks/{feedbackId}": { "schema": "CustomerFeedbackRecord", "description": "Workshop CRM feedback records" },
+    "/workshopBays/{bayId}": { "schema": "WorkshopBay", "description": "Workshop ERP bay allocations" },
+    "/inventoryItems/{partId}": { "schema": "SparePartInventoryItem", "description": "Workshop ERP spare parts inventory" },
+    "/jobCards/{jobCardId}": { "schema": "JobCard", "description": "Workshop ERP live floor job cards" },
+    "/stockMovements/{movementId}": { "schema": "StockMovement", "description": "Immutable ERP & shop stock ledger" },
+    "/suppliers/{supplierId}": { "schema": "Supplier", "description": "Workshop ERP suppliers" },
+    "/purchaseOrders/{poId}": { "schema": "PurchaseOrder", "description": "Workshop ERP purchase orders" },
+    "/goodsReceipts/{grnId}": { "schema": "GoodsReceipt", "description": "Workshop ERP goods receipt notes" },
+    "/supplierPayments/{paymentId}": { "schema": "SupplierPayment", "description": "Workshop ERP supplier payments" },
+    "/workshopExpenses/{expenseId}": { "schema": "WorkshopExpense", "description": "Workshop ERP expenses" },
+    "/estimates/{estimateId}": { "schema": "Estimate", "description": "Workshop ERP estimates" },
+    "/invoices/{invoiceId}": { "schema": "Invoice", "description": "Workshop ERP GST invoices" },
+    "/payments/{paymentId}": { "schema": "Payment", "description": "Workshop ERP, booking & shop payments" },
+    "/workshopEmployees/{employeeId}": { "schema": "WorkshopEmployee", "description": "Workshop HRMS employees" },
+    "/dailyAttendance/{recordId}": { "schema": "DailyAttendanceRecord", "description": "Workshop HRMS daily attendance" },
+    "/leaveApplications/{leaveId}": { "schema": "LeaveApplication", "description": "Workshop HRMS leave requests" },
+    "/auditEvents/{eventId}": { "schema": "AuditEvent", "description": "Immutable operations audit trail" },
+    "/maintenanceReminders/{reminderId}": { "description": "Customer vehicle maintenance alerts" },
+    "/approvalRequests/{requestId}": { "description": "Admin approval queue" },
+    "/notifications/{notificationId}": { "description": "In-app notifications" },
+    "/reviews/{reviewId}": { "description": "Workshop reviews" },
+    "/broadcasts/{broadcastId}": { "description": "Admin broadcasts" },
+    "/products/{productId}": { "schema": "Product", "description": "Online store automotive catalog (non-admin customers read active status only; Admin or selling workshopId partner manages)" },
+    "/productCategories/{categoryId}": { "schema": "ProductCategory", "description": "Online store product categories" },
+    "/banners/{bannerId}": { "schema": "Banner", "description": "Online store promotional banners" },
+    "/carts/{uid}": { "schema": "Cart", "description": "Strictly isolated shopping carts where document ID matches authenticated user uid" },
+    "/wishlists/{uid}": { "schema": "Wishlist", "description": "Customer wishlist product IDs" },
+    "/addresses/{uid}/items/{addressId}": { "schema": "DeliveryAddress", "description": "Customer saved delivery addresses" },
+    "/shopOrders/{orderId}": { "schema": "ShopOrder", "description": "Customer online store orders tied to customerId with validated line items" },
+    "/shopConfig/{configId}": { "schema": "ShopConfig", "description": "Online store delivery & tax configuration" },
+    "/shopInvoices/{orderId}": { "description": "Online store GST tax invoices" }
+  }
+}

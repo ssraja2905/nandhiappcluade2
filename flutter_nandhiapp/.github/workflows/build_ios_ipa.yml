@@ -1,0 +1,151 @@
+name: Build NandhiApp iOS IPA
+
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  build-ios-ipa:
+    name: Build iOS App (.ipa)
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Detect Flutter Project Directory
+        id: detect
+        shell: bash
+        run: |
+          if [ -f "pubspec.yaml" ]; then
+            echo "dir=." >> "$GITHUB_OUTPUT"
+          elif [ -f "flutter_nandhiapp/pubspec.yaml" ]; then
+            echo "dir=flutter_nandhiapp" >> "$GITHUB_OUTPUT"
+          else
+            FOUND=$(find . -maxdepth 3 -name "pubspec.yaml" | head -n 1)
+            if [ -n "$FOUND" ]; then
+              echo "dir=$(dirname "$FOUND")" >> "$GITHUB_OUTPUT"
+            else
+              echo "Error: Could not find pubspec.yaml in repository root or flutter_nandhiapp/"
+              exit 1
+            fi
+          fi
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Ensure iOS Xcode Runner Scaffolding
+        working-directory: ${{ steps.detect.outputs.dir }}
+        shell: bash
+        run: |
+          if [ ! -f "ios/Runner.xcodeproj/project.pbxproj" ] || [ ! -f "ios/Flutter/Release.xcconfig" ]; then
+            rm -rf /tmp/flutter_scaffold
+            flutter create --no-pub --org com.kenvira --project-name nandhiapp --platforms=ios /tmp/flutter_scaffold
+            mkdir -p ios/Runner
+            if [ ! -d "ios/Runner.xcodeproj" ]; then
+              cp -R /tmp/flutter_scaffold/ios/Runner.xcodeproj ios/
+            fi
+            if [ ! -d "ios/Runner.xcworkspace" ]; then
+              cp -R /tmp/flutter_scaffold/ios/Runner.xcworkspace ios/
+            fi
+            if [ ! -d "ios/Flutter" ]; then
+              cp -R /tmp/flutter_scaffold/ios/Flutter ios/
+            fi
+            if [ ! -d "ios/Runner/Assets.xcassets" ]; then
+              cp -R /tmp/flutter_scaffold/ios/Runner/Assets.xcassets ios/Runner/
+            fi
+            if [ ! -d "ios/Runner/Base.lproj" ]; then
+              cp -R /tmp/flutter_scaffold/ios/Runner/Base.lproj ios/Runner/
+            fi
+            if [ ! -f "ios/Runner/Runner-Bridging-Header.h" ]; then
+              cp /tmp/flutter_scaffold/ios/Runner/Runner-Bridging-Header.h ios/Runner/
+            fi
+            if [ -f "/tmp/flutter_scaffold/ios/Runner/SceneDelegate.swift" ] && [ ! -f "ios/Runner/SceneDelegate.swift" ]; then
+              cp /tmp/flutter_scaffold/ios/Runner/SceneDelegate.swift ios/Runner/
+            fi
+            if [ -f "ios/Runner.xcodeproj/project.pbxproj" ]; then
+              perl -pi -e 's/IPHONEOS_DEPLOYMENT_TARGET = \d+\.\d+/IPHONEOS_DEPLOYMENT_TARGET = 15.0/g' ios/Runner.xcodeproj/project.pbxproj
+            fi
+          fi
+
+      - name: Fetch Pub Dependencies & Install CocoaPods
+        working-directory: ${{ steps.detect.outputs.dir }}
+        shell: bash
+        run: |
+          flutter pub get
+          if [ ! -f "ios/Podfile" ]; then
+            echo "ios/Podfile not found — generating standard Flutter iOS 15.0 Podfile..."
+            cat <<'EOF' > ios/Podfile
+          platform :ios, '15.0'
+          ENV['COCOAPODS_DISABLE_STATS'] = 'true'
+
+          project 'Runner', {
+            'Debug' => :debug,
+            'Profile' => :release,
+            'Release' => :release,
+          }
+
+          def flutter_root
+            generated_xcode_build_settings_path = File.expand_path(File.join('..', 'Flutter', 'Generated.xcconfig'), __FILE__)
+            unless File.exist?(generated_xcode_build_settings_path)
+              raise "#{generated_xcode_build_settings_path} must exist. If you're running pod install manually, make sure flutter pub get is executed first"
+            end
+
+            File.foreach(generated_xcode_build_settings_path) do |line|
+              matches = line.match(/FLUTTER_ROOT\=(.*)/)
+              return matches[1].strip if matches
+            end
+            raise "FLUTTER_ROOT not found in #{generated_xcode_build_settings_path}. Try deleting Generated.xcconfig, then run flutter pub get"
+          end
+
+          require File.expand_path(File.join('packages', 'flutter_tools', 'bin', 'podhelper'), flutter_root)
+
+          flutter_ios_podfile_setup
+
+          target 'Runner' do
+            use_frameworks!
+            use_modular_headers!
+
+            flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
+          end
+
+          post_install do |installer|
+            installer.pods_project.targets.each do |target|
+              flutter_additional_ios_build_settings(target)
+              target.build_configurations.each do |config|
+                config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '15.0'
+              end
+            end
+          end
+          EOF
+          fi
+          cd ios && pod install --repo-update || pod install
+
+      - name: Analyze & Test Dart Code
+        working-directory: ${{ steps.detect.outputs.dir }}
+        shell: bash
+        run: |
+          flutter analyze --no-fatal-infos
+          flutter test
+
+      - name: Build Unsigned iOS Runner (.app -> Payload/.ipa)
+        working-directory: ${{ steps.detect.outputs.dir }}
+        shell: bash
+        run: |
+          flutter build ios --release --no-codesign
+          if [ -f "ios/Runner/PrivacyInfo.xcprivacy" ]; then
+            cp ios/Runner/PrivacyInfo.xcprivacy build/ios/iphoneos/Runner.app/PrivacyInfo.xcprivacy
+          fi
+          mkdir -p build/ios/ipa/Payload
+          cp -R build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
+          cd build/ios/ipa && zip -r NandhiApp-unsigned.ipa Payload
+
+      - name: Upload Unsigned .ipa Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: NandhiApp-iOS-IPA
+          path: ${{ steps.detect.outputs.dir }}/build/ios/ipa/NandhiApp-unsigned.ipa
+          retention-days: 30

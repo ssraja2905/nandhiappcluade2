@@ -1,0 +1,103 @@
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && (
+        request.auth.token.role == 'admin' ||
+        request.auth.token.role == 'ADMIN' ||
+        (request.auth.token.email == 'ssraja2905@gmail.com' &&
+         request.auth.token.email_verified == true)
+      );
+    }
+
+    function isWorkshopOwner(workshopId) {
+      return isAuthenticated() && (
+        isAdmin() ||
+        request.auth.token.workshopId == workshopId ||
+        request.auth.uid == workshopId
+      );
+    }
+
+    // 1. User profile avatars and personal documents
+    match /users/{userId}/{allPaths=**} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated() && (request.auth.uid == userId || isAdmin()) &&
+                     request.resource.size < 5 * 1024 * 1024 &&
+                     request.resource.contentType.matches('image/.*');
+    }
+
+    // 2. Workshop KYC Documents & Public Logo/Media
+    match /workshops/{workshopId}/documents/{documentId} {
+      allow read: if isWorkshopOwner(workshopId);
+      allow write: if isWorkshopOwner(workshopId) &&
+                     request.resource.size < 10 * 1024 * 1024 &&
+                     (request.resource.contentType.matches('image/.*') ||
+                      request.resource.contentType == 'application/pdf');
+    }
+
+    match /workshops/{workshopId}/logo/{fileName} {
+      allow read: if true;
+      allow write: if isWorkshopOwner(workshopId) &&
+                     request.resource.size < 5 * 1024 * 1024 &&
+                     request.resource.contentType.matches('image/.*');
+    }
+
+    // 2b. Customer Vehicle Photos
+    match /vehicles/{vehicleId}/{photoId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated() &&
+                     request.resource.size < 10 * 1024 * 1024 &&
+                     request.resource.contentType.matches('image/.*');
+    }
+
+    // 3. Job Card Inspection Photos & Vehicle Damage Records
+    match /jobCards/{jobCardId}/{photoId} {
+      allow read: if isAuthenticated();
+      allow write: if isAuthenticated() &&
+                     request.resource.size < 15 * 1024 * 1024 &&
+                     request.resource.contentType.matches('image/.*');
+    }
+
+    // 4. Invoices & Receipts (PDFs)
+    match /invoices/{invoiceId}/{fileName} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin() &&
+                     request.resource.size < 5 * 1024 * 1024 &&
+                     request.resource.contentType == 'application/pdf';
+    }
+
+    // 5. Shop Product Images (admin write <= 3 MB JPEG/PNG/WebP; readable by customers)
+    match /products/{productId}/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isAdmin() &&
+                              request.resource.size <= 3 * 1024 * 1024 &&
+                              request.resource.contentType.matches('image/(jpeg|png|webp)');
+      allow delete: if isAdmin();
+    }
+
+    // 6. Shop Banner Images (admin write <= 3 MB JPEG/PNG/WebP)
+    match /banners/{bannerId}/{allPaths=**} {
+      allow read: if true;
+      allow create, update: if isAdmin() &&
+                              request.resource.size <= 3 * 1024 * 1024 &&
+                              request.resource.contentType.matches('image/(jpeg|png|webp)');
+      allow delete: if isAdmin();
+    }
+
+    // 7. Shop Order Invoices (server-written only; authenticated read)
+    match /shopInvoices/{orderId}/{fileName} {
+      allow read: if isAuthenticated();
+      allow write: if false;
+    }
+
+    // Fallback: Deny all other paths
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}

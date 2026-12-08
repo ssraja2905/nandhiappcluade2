@@ -1,0 +1,16 @@
+# Add to your pubspec.yaml
+
+dependencies:
+  audioplayers: ^6.1.0
+
+flutter:
+  assets:
+    - assets/images/
+    - assets/audio/
+
+# Optional: remove the white flash before the splash starts.
+# Add flutter_native_splash to dev_dependencies, then run:
+#   dart run flutter_native_splash:create
+#
+# flutter_native_splash:
+#   color: "#050505"

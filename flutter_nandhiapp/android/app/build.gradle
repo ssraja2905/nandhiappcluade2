@@ -1,0 +1,113 @@
+import org.jetbrains.kotlin.gradle.dsl.JvmTarget
+
+plugins {
+    id "com.android.application"
+    id "kotlin-android"
+    id "dev.flutter.flutter-gradle-plugin"
+}
+
+def localProperties = new Properties()
+def localPropertiesFile = rootProject.file('local.properties')
+if (localPropertiesFile.exists()) {
+    localPropertiesFile.withReader('UTF-8') { reader ->
+        localProperties.load(reader)
+    }
+}
+
+def flutterVersionCode = localProperties.getProperty('flutter.versionCode')
+if (flutterVersionCode == null) {
+    // Play requires every upload to have a higher versionCode; CI run number keeps it increasing.
+    flutterVersionCode = System.getenv('GITHUB_RUN_NUMBER') ?: '2'
+}
+
+def flutterVersionName = localProperties.getProperty('flutter.versionName')
+if (flutterVersionName == null) {
+    flutterVersionName = '2.0.0'
+}
+
+// Play Store Release Signing (loads key.properties or CI environment variables if provided)
+def keystoreProperties = new Properties()
+def keystorePropertiesFile = rootProject.file('key.properties')
+if (keystorePropertiesFile.exists()) {
+    keystorePropertiesFile.withReader('UTF-8') { reader ->
+        keystoreProperties.load(reader)
+    }
+}
+def releaseStoreFilePath = keystoreProperties.getProperty('storeFile') ?: System.getenv('KEYSTORE_PATH')
+def releaseStoreFile = releaseStoreFilePath ? file(releaseStoreFilePath) : null
+def hasReleaseKeystore = releaseStoreFile != null && releaseStoreFile.exists()
+// Set REQUIRE_RELEASE_SIGNING=true in the Play-upload workflow to make a missing keystore fail the build
+// (a debug-signed bundle is rejected by Google Play). Left unset, CI test builds still succeed.
+def requireReleaseSigning = (System.getenv('REQUIRE_RELEASE_SIGNING') ?: 'false').toBoolean()
+if (!hasReleaseKeystore) {
+    if (requireReleaseSigning) {
+        throw new GradleException('Release keystore not found. Set KEYSTORE_PATH/STORE_PASSWORD/KEY_ALIAS/KEY_PASSWORD or key.properties before building a Play Store release.')
+    } else {
+        logger.warn('WARNING: release keystore not found - this build is debug-signed and CANNOT be uploaded to Google Play.')
+    }
+}
+
+android {
+    namespace = "com.kenvira.nandhiapp"
+    compileSdk = Math.max(flutter.compileSdkVersion, 35)
+    ndkVersion = flutter.ndkVersion
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main.java.srcDirs += 'src/main/kotlin'
+    }
+
+    defaultConfig {
+        applicationId = "com.kenvira.nandhiapp"
+        minSdk = Math.max(flutter.minSdkVersion, 24)
+        targetSdk = Math.max(flutter.targetSdkVersion, 36)
+        versionCode = flutterVersionCode.toInteger()
+        versionName = flutterVersionName
+        if (!(project.findProperty('split-per-abi')?.toString()?.toBoolean() ?: false)) {
+            ndk {
+                abiFilters "armeabi-v7a", "arm64-v8a"
+            }
+        }
+    }
+
+    signingConfigs {
+        if (hasReleaseKeystore) {
+            release {
+                storeFile = releaseStoreFile
+                storePassword = keystoreProperties.getProperty('storePassword') ?: System.getenv('STORE_PASSWORD')
+                keyAlias = keystoreProperties.getProperty('keyAlias') ?: System.getenv('KEY_ALIAS') ?: 'upload'
+                keyPassword = keystoreProperties.getProperty('keyPassword') ?: System.getenv('KEY_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            minifyEnabled true
+            shrinkResources true
+            ndk {
+                debugSymbolLevel = 'SYMBOL_TABLE'
+            }
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
+            signingConfig = hasReleaseKeystore ? signingConfigs.release : signingConfigs.debug
+        }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(JvmTarget.JVM_17)
+    }
+}
+
+flutter {
+    source '../..'
+}
+
+dependencies {
+    implementation "androidx.core:core-ktx:1.15.0"
+}

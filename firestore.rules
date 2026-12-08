@@ -1,0 +1,1467 @@
+rules_version = '2';
+// =============================================================================
+// NandhiApp Production Cloud Firestore Security Rules (database: nandhiapp-prod-db)
+// =============================================================================
+// Assumed Data Model (key collections & security invariants):
+// - /users/{userId}: User profiles (PII isolated to owner or Admin; client cannot elevate role/isRootAdmin/partnerApproved)
+// - /admin_accounts/{accountId}: Active secondary admin accounts (read: self/Admin; write: verified Platform Super Email only)
+// - /userPreferences/{userId}: User preferences (read/write: owner or Admin)
+// - /workshopRegistrations/{refId}: Admin-gated workshop onboarding queue (validated PENDING_VERIFICATION create; Admin read/update/delete)
+// - /workshopRegistrationSecrets/{refId}, /mail/{mailId}: Server-only onboarding secrets & outbound email queue (client read/write denied)
+// - /wallets/{userId}, /transactions/{txId}, /scratchCards/{cardId}: Wallet balance, ledger, scratch cards (owner or Admin)
+// - /workshops/{workshopId}, /services/{serviceId}, /offers/{offerId}, /counters/{counterId}: Workshop profiles & catalogs
+// - /vehicles/{vehicleId}, /maintenanceReminders/{reminderId}: Customer vehicles & reminders (userId or customerId owner, or Admin)
+// - /bookings/{bookingId}, /jobCards/{jobCardId}, /estimates/{estimateId}, /invoices/{invoiceId}, /payments/{paymentId}
+// - /workshopExpenses/{expenseId}, /expenses/{expenseId}, /workshopEmployees/{employeeId}, /leaveApplications/{leaveId}, /customerFeedbacks/{feedbackId}
+// - /products/{productId}, /carts/{uid}, /wishlists/{uid}, /addresses/{uid}/items/{addressId}, /shopOrders/{orderId}
+// =============================================================================
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Helper Functions & Zero-Trust Access Controls
+    // -------------------------------------------------------------------------
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidOptionalTimestamp(data, field) {
+      return !(field in data) || data[field] == null || (data[field] is timestamp && data[field] <= request.time);
+    }
+
+    function isImmutableIfPresent(field) {
+      return !(field in existing()) || !(field in incoming()) || incoming()[field] == existing()[field];
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function tokenRole() {
+      return request.auth.token.get('role', '');
+    }
+
+    function tokenEmail() {
+      return request.auth.token.get('email', '');
+    }
+
+    function tokenEmailVerified() {
+      return request.auth.token.get('email_verified', false);
+    }
+
+    function tokenPhone() {
+      return request.auth.token.get('phone_number', '');
+    }
+
+    function tokenWorkshopId() {
+      return request.auth.token.get('workshopId', '');
+    }
+
+    function tokenPartnerApproved() {
+      return request.auth.token.get('partnerApproved', true);
+    }
+
+    function hasUserDoc() {
+      return isAuthenticated() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userDocData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isPlatformSuperEmail() {
+      return isAuthenticated() &&
+        tokenEmail() in ['ssraja2905@gmail.com', 'nandhiapp@gmail.com', 'support@nandhiapp.com'] &&
+        tokenEmailVerified() == true;
+    }
+
+    function hasActiveAdminAccount() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/admin_accounts/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/admin_accounts/$(request.auth.uid)).data.get('isActive', true) != false;
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && (
+        tokenRole() in ['admin', 'ADMIN'] ||
+        isPlatformSuperEmail() ||
+        hasActiveAdminAccount() ||
+        (hasUserDoc() && userDocData().get('role', '') in ['admin', 'ADMIN'])
+      );
+    }
+
+    function safeEmailKey(email) {
+      return email.lower().replace('\\.', '_at_').replace('@', '_domain_');
+    }
+
+    function matchesWorkshopOwnerData(ws) {
+      return ws.get('ownerUserId', '') == request.auth.uid ||
+        ws.get('ownerUid', '') == request.auth.uid ||
+        (tokenEmail() != '' && ws.get('email', '').lower() == tokenEmail().lower()) ||
+        (tokenPhone() != '' && ws.get('phone', '') in [tokenPhone(), tokenPhone().replace('\\+91', '')]);
+    }
+
+    function isWorkshopOwnerDoc(workshopId) {
+      return workshopId != null && workshopId != '' &&
+        exists(/databases/$(database)/documents/workshops/$(workshopId)) &&
+        matchesWorkshopOwnerData(get(/databases/$(database)/documents/workshops/$(workshopId)).data);
+    }
+
+    function isPartner(workshopId) {
+      return isAuthenticated() && workshopId != null && workshopId != '' && (
+        (tokenRole() in ['partner', 'WORKSHOP_PARTNER'] &&
+         tokenWorkshopId() == workshopId) ||
+        (hasUserDoc() &&
+         userDocData().get('role', '') in ['partner', 'WORKSHOP_PARTNER'] &&
+         userDocData().get('workshopId', '') == workshopId &&
+         userDocData().get('isStaffAccount', false) != true) ||
+        isWorkshopOwnerDoc(workshopId)
+      );
+    }
+
+    function linkedStaffEmployeeId() {
+      return hasUserDoc() ? userDocData().get('staffEmployeeId', '') : '';
+    }
+
+    function hasDirectEmployeeDoc(workshopId) {
+      return isAuthenticated() &&
+        workshopId != null && workshopId != '' &&
+        exists(/databases/$(database)/documents/workshopEmployees/$(request.auth.uid)) &&
+        hasActiveEmployeeInWorkshop(
+          get(/databases/$(database)/documents/workshopEmployees/$(request.auth.uid)).data,
+          workshopId
+        );
+    }
+
+    function hasActiveEmployeeInWorkshop(emp, workshopId) {
+      return emp.get('workshopId', '') == workshopId &&
+        emp.get('isActive', true) != false;
+    }
+
+    function matchesStaffIdentity(emp) {
+      return emp.get('authUid', '') == request.auth.uid ||
+        (tokenEmail() != '' && emp.get('email', '').lower() == tokenEmail().lower()) ||
+        (tokenPhone() != '' && emp.get('phone', '') in [tokenPhone(), tokenPhone().replace('\\+91', '')]);
+    }
+
+    function hasLinkedEmployeeDoc(workshopId) {
+      let empId = linkedStaffEmployeeId();
+      return isAuthenticated() &&
+        workshopId != null && workshopId != '' &&
+        empId != '' &&
+        exists(/databases/$(database)/documents/workshopEmployees/$(empId)) &&
+        hasValidLinkedEmployee(
+          get(/databases/$(database)/documents/workshopEmployees/$(empId)).data,
+          workshopId
+        );
+    }
+
+    function hasValidLinkedEmployee(emp, workshopId) {
+      return emp.get('workshopId', '') == workshopId &&
+        emp.get('isActive', true) != false &&
+        emp.get('loginEnabled', true) != false &&
+        matchesStaffIdentity(emp);
+    }
+
+    function hasEmployeeDoc(workshopId) {
+      return hasDirectEmployeeDoc(workshopId) || hasLinkedEmployeeDoc(workshopId);
+    }
+
+    function employeeRole(workshopId) {
+      return hasDirectEmployeeDoc(workshopId)
+        ? get(/databases/$(database)/documents/workshopEmployees/$(request.auth.uid)).data.get('role', '')
+        : get(/databases/$(database)/documents/workshopEmployees/$(linkedStaffEmployeeId())).data.get('role', '');
+    }
+
+    function isWorkshopStaff(workshopId) {
+      return isAuthenticated() && (
+        isAdmin() ||
+        isPartner(workshopId) ||
+        (workshopId != null && workshopId != '' && tokenWorkshopId() == workshopId) ||
+        hasEmployeeDoc(workshopId)
+      );
+    }
+
+    function hasManagerRole(emp, workshopId) {
+      return emp.get('workshopId', '') == workshopId &&
+        emp.get('isActive', true) != false &&
+        emp.get('role', '').upper() in ['OWNER', 'MANAGER', 'FLOOR_SUPERVISOR', 'FLOORSUPERVISOR'];
+    }
+
+    function isDirectManager(workshopId) {
+      return workshopId != null && workshopId != '' &&
+        exists(/databases/$(database)/documents/workshopEmployees/$(request.auth.uid)) &&
+        hasManagerRole(
+          get(/databases/$(database)/documents/workshopEmployees/$(request.auth.uid)).data,
+          workshopId
+        );
+    }
+
+    function isValidLinkedManagerDoc(emp, workshopId) {
+      return hasValidLinkedEmployee(emp, workshopId) &&
+        emp.get('role', '').upper() in ['OWNER', 'MANAGER', 'FLOOR_SUPERVISOR', 'FLOORSUPERVISOR'];
+    }
+
+    function isLinkedManager(workshopId) {
+      let empId = linkedStaffEmployeeId();
+      return workshopId != null && workshopId != '' &&
+        empId != '' &&
+        exists(/databases/$(database)/documents/workshopEmployees/$(empId)) &&
+        isValidLinkedManagerDoc(
+          get(/databases/$(database)/documents/workshopEmployees/$(empId)).data,
+          workshopId
+        );
+    }
+
+    function isOwnerOrManager(workshopId) {
+      return isAuthenticated() && (
+        isAdmin() ||
+        isPartner(workshopId) ||
+        isDirectManager(workshopId) ||
+        isLinkedManager(workshopId)
+      );
+    }
+
+    function isAccountant(workshopId) {
+      return isAuthenticated() && (
+        isOwnerOrManager(workshopId) ||
+        (hasEmployeeDoc(workshopId) && employeeRole(workshopId) in ['ACCOUNTANT', 'Accountant', 'accountant'])
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. User Profiles, Admin Accounts, Preferences & Devices (FCM tokens)
+    // Role escalation to ADMIN is strictly blocked from client writes.
+    // -------------------------------------------------------------------------
+    function isValidAdminAccount(data) {
+      return data.keys().hasOnly([
+          'id', 'uid', 'email', 'name', 'phone', 'role',
+          'isActive', 'isRootAdmin', 'canCreateAdmins',
+          'createdByUid', 'createdByEmail', 'createdAt', 'updatedAt'
+        ]) &&
+        (!('id' in data) || (data.id is string && data.id.size() >= 1 && data.id.size() <= 128)) &&
+        (!('uid' in data) || (data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128)) &&
+        (!('email' in data) || data.email == null || (data.email is string && data.email.size() <= 160)) &&
+        (!('name' in data) || data.name == null || (data.name is string && data.name.size() <= 120)) &&
+        (!('phone' in data) || data.phone == null || (data.phone is string && data.phone.size() <= 24)) &&
+        (!('role' in data) || data.role == null || (data.role is string && data.role in ['ADMIN', 'admin'])) &&
+        (!('isActive' in data) || data.isActive is bool) &&
+        (!('isRootAdmin' in data) || data.isRootAdmin is bool) &&
+        (!('canCreateAdmins' in data) || data.canCreateAdmins is bool) &&
+        (!('createdByUid' in data) || data.createdByUid == null || (data.createdByUid is string && data.createdByUid.size() <= 128)) &&
+        (!('createdByEmail' in data) || data.createdByEmail == null || (data.createdByEmail is string && data.createdByEmail.size() <= 160)) &&
+        isValidOptionalTimestamp(data, 'createdAt') &&
+        isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    match /admin_accounts/{accountId} {
+      allow read: if isAuthenticated() && isValidId(accountId) && (request.auth.uid == accountId || isAdmin());
+      allow create, update: if isValidId(accountId) && isPlatformSuperEmail() && isValidAdminAccount(incoming());
+      allow delete: if isValidId(accountId) && isPlatformSuperEmail();
+    }
+
+    function isValidUserPreferences(data) {
+      return data.keys().size() <= 50 &&
+        isValidOptionalTimestamp(data, 'createdAt') &&
+        isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    match /userPreferences/{userId} {
+      allow read: if isAuthenticated() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow create, update: if isAuthenticated() && isValidId(userId) && (request.auth.uid == userId || isAdmin()) && isValidUserPreferences(incoming());
+      allow delete: if isAuthenticated() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasOnly([
+          'id', 'uid', 'name', 'email', 'phone', 'role',
+          'workshopId', 'workshopName', 'authProvider', 'profileImage',
+          'partnerApproved', 'mergedIntoUid', 'isRootAdmin', 'passwordUpdatedAt',
+          'createdByUid', 'createdByEmail', 'preferences', 'walletBalance', 'scratchCards',
+          'verificationReference', 'staffEmployeeId', 'staffRole', 'isStaffAccount',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        (!('role' in data) || data.role in ['CUSTOMER', 'WORKSHOP_PARTNER', 'ADMIN', 'customer', 'partner', 'admin']) &&
+        (!('authProvider' in data) || data.authProvider == null || data.authProvider in ['GOOGLE', 'PHONE', 'APPLE', 'EMAIL_PASSWORD']) &&
+        (!('walletBalance' in data) || data.walletBalance == null || (data.walletBalance is number && data.walletBalance >= 0)) &&
+        (!('createdAt' in data) || data.createdAt == null || data.createdAt is int || data.createdAt is string || (data.createdAt is timestamp && data.createdAt <= request.time)) &&
+        isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function matchesApprovedPartnerMapping(em, workshopId) {
+      return em.get('role', '') == 'WORKSHOP_PARTNER' &&
+        em.get('approvalStatus', '') == 'APPROVED' &&
+        em.get('workshopId', '') == workshopId;
+    }
+
+    function isAdminApprovedPartnerEmail(workshopId) {
+      let emKey = safeEmailKey(tokenEmail());
+      return isAuthenticated() &&
+        tokenEmailVerified() == true &&
+        tokenEmail() != '' &&
+        workshopId is string && workshopId.size() >= 1 &&
+        exists(/databases/$(database)/documents/email_mappings/$(emKey)) &&
+        matchesApprovedPartnerMapping(
+          get(/databases/$(database)/documents/email_mappings/$(emKey)).data,
+          workshopId
+        );
+    }
+
+    function matchesStaffAccessDoc(sa, workshopId, staffEmpId) {
+      return sa.get('workshopId', '') == workshopId &&
+        (sa.get('employeeDocId', '') == staffEmpId || sa.get('employeeId', '') == staffEmpId) &&
+        sa.get('isActive', true) != false &&
+        sa.get('loginEnabled', true) != false;
+    }
+
+    function isAuthorizedStaffAccessEmail(workshopId, staffEmpId) {
+      let emailKey = 'email_' + safeEmailKey(tokenEmail());
+      return tokenEmail() != '' &&
+        exists(/databases/$(database)/documents/staff_access/$(emailKey)) &&
+        matchesStaffAccessDoc(
+          get(/databases/$(database)/documents/staff_access/$(emailKey)).data,
+          workshopId,
+          staffEmpId
+        );
+    }
+
+    function isAuthorizedStaffAccessPhone(workshopId, staffEmpId) {
+      let phoneFullKey = 'phone_' + tokenPhone();
+      let phone10Key = 'phone_' + tokenPhone().replace('\\+91', '');
+      return tokenPhone() != '' && (
+        (exists(/databases/$(database)/documents/staff_access/$(phoneFullKey)) &&
+         matchesStaffAccessDoc(get(/databases/$(database)/documents/staff_access/$(phoneFullKey)).data, workshopId, staffEmpId)) ||
+        (exists(/databases/$(database)/documents/staff_access/$(phone10Key)) &&
+         matchesStaffAccessDoc(get(/databases/$(database)/documents/staff_access/$(phone10Key)).data, workshopId, staffEmpId))
+      );
+    }
+
+    function isAuthorizedStaffAccess(workshopId, staffEmpId) {
+      return isAuthenticated() &&
+        workshopId is string && workshopId.size() >= 1 &&
+        staffEmpId is string && staffEmpId.size() >= 1 && (
+          isAuthorizedStaffAccessEmail(workshopId, staffEmpId) ||
+          isAuthorizedStaffAccessPhone(workshopId, staffEmpId)
+        );
+    }
+
+    match /users/{userId} {
+      allow get: if isAuthenticated() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAuthenticated() && isAdmin();
+      allow create: if isAuthenticated() && isValidId(userId) && isValidUser(incoming()) && (
+        isAdmin() ||
+        (request.auth.uid == userId &&
+         (!('uid' in incoming()) || incoming().uid == userId) &&
+         (!('role' in incoming()) || incoming().role in ['customer', 'CUSTOMER']) &&
+         (!('isRootAdmin' in incoming()) || incoming().isRootAdmin == false) &&
+         (!('partnerApproved' in incoming()) || incoming().partnerApproved == false) &&
+         (!('workshopId' in incoming()) || incoming().workshopId == null || incoming().workshopId == "")) ||
+        (request.auth.uid == userId &&
+         (!('uid' in incoming()) || incoming().uid == userId) &&
+         incoming().get('role', '') == 'WORKSHOP_PARTNER' &&
+         (!('isRootAdmin' in incoming()) || incoming().isRootAdmin == false) &&
+         isAdminApprovedPartnerEmail(incoming().get('workshopId', ''))) ||
+        (request.auth.uid == userId &&
+         (!('uid' in incoming()) || incoming().uid == userId) &&
+         incoming().get('role', '') == 'WORKSHOP_PARTNER' &&
+         incoming().get('isStaffAccount', false) == true &&
+         (!('isRootAdmin' in incoming()) || incoming().isRootAdmin == false) &&
+         isAuthorizedStaffAccess(incoming().get('workshopId', ''), incoming().get('staffEmployeeId', '')))
+      );
+      allow update: if isAuthenticated() && isValidId(userId) && (
+        (isAdmin() && isValidUser(incoming())) ||
+        (request.auth.uid == userId &&
+         isImmutableIfPresent('createdAt') &&
+         (!('uid' in incoming()) || incoming().uid == userId) &&
+         (!('role' in incoming()) || incoming().role == existing().get('role', 'CUSTOMER') || incoming().role in ['customer', 'CUSTOMER']) &&
+         (!('workshopId' in incoming()) || incoming().workshopId == existing().get('workshopId', '') || isWorkshopOwnerDoc(incoming().get('workshopId', ''))) &&
+         incoming().diff(existing()).affectedKeys().hasOnly([
+           'name', 'email', 'phone', 'authProvider', 'profileImage',
+           'workshopId', 'workshopName', 'staffEmployeeId', 'staffRole', 'isStaffAccount',
+           'preferences', 'walletBalance', 'scratchCards',
+           'passwordUpdatedAt', 'updatedAt'
+         ]) &&
+         (!('name' in incoming().diff(existing()).affectedKeys()) || (incoming().name is string && incoming().name.size() >= 1 && incoming().name.size() <= 120)) &&
+         (!('walletBalance' in incoming().diff(existing()).affectedKeys()) || incoming().walletBalance == null || (incoming().walletBalance is number && incoming().walletBalance >= 0)) &&
+         (!('updatedAt' in incoming().diff(existing()).affectedKeys()) || isValidOptionalTimestamp(incoming(), 'updatedAt')))
+      );
+      allow delete: if isAuthenticated() && isValidId(userId) && isAdmin();
+
+      match /devices/{deviceId} {
+        allow read, write: if isAuthenticated() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // 1b. Strict 1-to-1 Email and Mobile Phone Identity & Role-Locked Mappings
+    // -------------------------------------------------------------------------
+    match /phone_mappings/{phone} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && (
+        isAdmin() || (
+          incoming().get('uid', '') == request.auth.uid &&
+          (!('role' in incoming()) || incoming().role in ['CUSTOMER', 'customer'])
+        )
+      );
+      allow update: if isAuthenticated() && (
+        isAdmin() || (
+          existing().get('uid', '') == request.auth.uid &&
+          incoming().get('uid', '') == request.auth.uid &&
+          (!('role' in existing()) || !('role' in incoming()) || incoming().role == existing().role)
+        )
+      );
+      allow delete: if isAdmin();
+    }
+
+    match /email_mappings/{emailHash} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && (
+        isAdmin() || (
+          incoming().get('uid', '') == request.auth.uid &&
+          (!('role' in incoming()) || incoming().role in ['CUSTOMER', 'customer'])
+        )
+      );
+      allow update: if isAuthenticated() && (
+        isAdmin() || (
+          existing().get('uid', '') == request.auth.uid &&
+          incoming().get('uid', '') == request.auth.uid &&
+          (!('role' in existing()) || !('role' in incoming()) || incoming().role == existing().role)
+        )
+      );
+      allow delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 1b-ii. Admin-Gated Workshop Account Registration & Verification Queue
+    // -------------------------------------------------------------------------
+    function isValidWorkshopRegistrationCreate(refId, data) {
+      return isValidId(refId) &&
+        data.keys().hasOnly([
+          'referenceNumber', 'workshopName', 'ownerName', 'email', 'phone',
+          'address', 'city', 'state', 'pincode', 'gstNumber',
+          'authProvider', 'preVerifiedUid', 'status', 'emailNotificationStatus',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.referenceNumber is string && data.referenceNumber == refId &&
+        data.workshopName is string && data.workshopName.size() >= 2 && data.workshopName.size() <= 120 &&
+        data.ownerName is string && data.ownerName.size() >= 2 && data.ownerName.size() <= 120 &&
+        data.email is string && data.email.size() >= 5 && data.email.size() <= 160 &&
+        data.phone is string && data.phone.size() >= 10 && data.phone.size() <= 24 &&
+        data.status == 'PENDING_VERIFICATION' &&
+        (!('address' in data) || (data.address is string && data.address.size() <= 250)) &&
+        (!('city' in data) || (data.city is string && data.city.size() <= 80)) &&
+        (!('state' in data) || (data.state is string && data.state.size() <= 80)) &&
+        (!('pincode' in data) || (data.pincode is string && data.pincode.size() <= 12)) &&
+        (!('gstNumber' in data) || (data.gstNumber is string && data.gstNumber.size() <= 24)) &&
+        (!('authProvider' in data) || (data.authProvider is string && data.authProvider in ['EMAIL_PASSWORD', 'GOOGLE', 'APPLE', 'PHONE'])) &&
+        (!('preVerifiedUid' in data) || (data.preVerifiedUid is string && data.preVerifiedUid.size() <= 128)) &&
+        (!('emailNotificationStatus' in data) || (data.emailNotificationStatus is string && data.emailNotificationStatus.size() <= 40)) &&
+        isValidOptionalTimestamp(data, 'createdAt') &&
+        isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    match /workshopRegistrations/{refId} {
+      allow read: if isAdmin();
+      allow create: if isAdmin() || isValidWorkshopRegistrationCreate(refId, incoming());
+      allow update, delete: if isAdmin();
+    }
+
+    // Server-only temporary onboarding credentials (strictly Admin SDK only)
+    match /workshopRegistrationSecrets/{refId} {
+      allow read, write: if false;
+    }
+
+    // Server-only outbound verification email queue (Trigger Email extension)
+    match /mail/{mailId} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 1c. Customer Garage Vehicles (Car, Bike, SUV, Commercial)
+    // Strictly owned by userId, customerId, or ownerId (with Admin oversight)
+    // -------------------------------------------------------------------------
+    match /vehicles/{vehicleId} {
+      allow read: if isAuthenticated() && (
+        isAdmin() ||
+        existing().get('userId', '') == request.auth.uid ||
+        existing().get('customerId', '') == request.auth.uid ||
+        existing().get('ownerId', '') == request.auth.uid
+      );
+      allow create: if isAuthenticated() && (
+        isAdmin() ||
+        incoming().get('userId', '') == request.auth.uid ||
+        incoming().get('customerId', '') == request.auth.uid ||
+        incoming().get('ownerId', '') == request.auth.uid
+      );
+      allow update: if isAuthenticated() && (
+        isAdmin() ||
+        ((existing().get('userId', '') == request.auth.uid || existing().get('customerId', '') == request.auth.uid || existing().get('ownerId', '') == request.auth.uid) &&
+         (incoming().get('userId', '') == request.auth.uid || incoming().get('customerId', '') == request.auth.uid || incoming().get('ownerId', '') == request.auth.uid) &&
+         (existing().get('userId', '') == '' || incoming().get('userId', '') == existing().get('userId', '')) &&
+         (existing().get('customerId', '') == '' || incoming().get('customerId', '') == existing().get('customerId', '')) &&
+         (existing().get('ownerId', '') == '' || incoming().get('ownerId', '') == existing().get('ownerId', '')))
+      );
+      allow delete: if isAuthenticated() && (
+        isAdmin() ||
+        existing().get('userId', '') == request.auth.uid ||
+        existing().get('customerId', '') == request.auth.uid ||
+        existing().get('ownerId', '') == request.auth.uid
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Broadcasts & Platform Catalogs
+    // -------------------------------------------------------------------------
+    match /broadcasts/{broadcastId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    function isValidPlatformService(data) {
+      return data.keys().hasOnly([
+          'id', 'name', 'iconName', 'description', 'startingPrice',
+          'isPopular', 'isActive', 'sortOrder', 'createdAt', 'updatedAt'
+        ]) &&
+        data.name is string && data.name.size() >= 2 && data.name.size() <= 100 &&
+        data.startingPrice is int && data.startingPrice >= 0 && data.startingPrice <= 1000000 &&
+        (!('id' in data) || (data.id is string && data.id.size() >= 1 && data.id.size() <= 128)) &&
+        (!('iconName' in data) || data.iconName == null || (data.iconName is string && data.iconName.size() <= 64)) &&
+        (!('description' in data) || data.description == null || (data.description is string && data.description.size() <= 500)) &&
+        (!('isPopular' in data) || data.isPopular is bool) &&
+        (!('isActive' in data) || data.isActive is bool) &&
+        (!('sortOrder' in data) || (data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 1000)) &&
+        isValidOptionalTimestamp(data, 'createdAt') &&
+        isValidOptionalTimestamp(data, 'updatedAt');
+    }
+
+    match /services/{serviceId} {
+      allow get: if isValidId(serviceId);
+      allow list: if true;
+      allow create: if isAuthenticated() && isValidId(serviceId) && isValidPlatformService(incoming()) && isAdmin();
+      allow update: if isAuthenticated() && isValidId(serviceId) && isValidPlatformService(incoming()) && isAdmin() && isImmutableIfPresent('createdAt');
+      allow delete: if isAuthenticated() && isValidId(serviceId) && isAdmin();
+    }
+
+    match /reviews/{reviewId} {
+      allow read: if true;
+      allow create: if isAuthenticated() && (isAdmin() || incoming().get('customerId', '') == request.auth.uid);
+      allow update, delete: if isAdmin() || (isAuthenticated() && existing().get('customerId', '') == request.auth.uid);
+    }
+
+    match /maintenanceReminders/{reminderId} {
+      allow read: if isAuthenticated() && (
+        isAdmin() ||
+        existing().get('userId', '') == request.auth.uid ||
+        existing().get('customerId', '') == request.auth.uid
+      );
+      allow create: if isAuthenticated() && (
+        isAdmin() ||
+        incoming().get('userId', '') == request.auth.uid ||
+        incoming().get('customerId', '') == request.auth.uid
+      );
+      allow update: if isAuthenticated() && (
+        isAdmin() ||
+        ((existing().get('userId', '') == request.auth.uid || existing().get('customerId', '') == request.auth.uid) &&
+         (incoming().get('userId', '') == request.auth.uid || incoming().get('customerId', '') == request.auth.uid) &&
+         (existing().get('userId', '') == '' || incoming().get('userId', '') == existing().get('userId', '')) &&
+         (existing().get('customerId', '') == '' || incoming().get('customerId', '') == existing().get('customerId', '')))
+      );
+      allow delete: if isAuthenticated() && (
+        isAdmin() ||
+        existing().get('userId', '') == request.auth.uid ||
+        existing().get('customerId', '') == request.auth.uid
+      );
+    }
+
+    match /approvalRequests/{requestId} {
+      allow read: if isAuthenticated() && (
+        isAdmin() ||
+        existing().get('userId', '') == request.auth.uid ||
+        isWorkshopStaff(existing().get('workshopId', ''))
+      );
+      allow create: if isAuthenticated() && (
+        isAdmin() ||
+        incoming().get('userId', '') == request.auth.uid ||
+        isWorkshopStaff(incoming().get('workshopId', ''))
+      );
+      allow update, delete: if isAdmin();
+    }
+
+    match /notifications/{notificationId} {
+      allow read: if isAuthenticated() && (
+        isAdmin() ||
+        existing().get('recipientUserId', '') == request.auth.uid ||
+        (existing().get('workshopId', '') != '' && isWorkshopStaff(existing().get('workshopId', '')))
+      );
+      allow create: if isAuthenticated();
+      allow update: if isAuthenticated() && (
+        isAdmin() ||
+        existing().get('recipientUserId', '') == request.auth.uid ||
+        (existing().get('workshopId', '') != '' && isWorkshopStaff(existing().get('workshopId', '')))
+      );
+      allow delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Workshops, Services, Offers & Availability Slots
+    // -------------------------------------------------------------------------
+    function isValidWorkshop() {
+      let d = request.resource.data;
+      return d.keys().hasOnly([
+          'id', 'name', 'ownerName', 'ownerUserId', 'ownerUid', 'phone', 'email',
+          'address', 'locality', 'city', 'state', 'pincode',
+          'latitude', 'longitude', 'distanceKm', 'geohash',
+          'rating', 'reviewCount', 'startingPrice',
+          'isVerified', 'isOpen', 'isActive', 'isDoorstepAvailable',
+          'openingHours', 'weeklyHolidays', 'about', 'amenities', 'verifiedFacilities', 'categories',
+          'services', 'offers', 'activeOfferText',
+          'gstNumber', 'isGstVerified', 'isGstUnregistered', 'unsettledEarnings',
+          'approvalStatus', 'status', 'approvedAt', 'approvedBy', 'rejectionReason', 'verificationReference',
+          'bankingDetails', 'registrationDate',
+          'logoBase64', 'logoUrl', 'allowNegativeStock', 'upiId',
+          'workingDays', 'availableTimeSlots', 'disabledTimeSlots', 'holidayDates',
+          'isProEnabled', 'isShopEnabled', 'createdAt', 'updatedAt'
+        ]) &&
+        d.name is string && d.name.size() >= 2 && d.name.size() <= 120 &&
+        (!('logoBase64' in d) || d.logoBase64 == null || (d.logoBase64 is string && d.logoBase64.size() <= 900000)) &&
+        (!('latitude' in d) || (d.latitude is number && d.latitude >= -90 && d.latitude <= 90)) &&
+        (!('longitude' in d) || (d.longitude is number && d.longitude >= -180 && d.longitude <= 180)) &&
+        (!('rating' in d) || (d.rating is number && d.rating >= 0 && d.rating <= 5)) &&
+        (!('reviewCount' in d) || (d.reviewCount is int && d.reviewCount >= 0)) &&
+        (!('startingPrice' in d) || (d.startingPrice is number && d.startingPrice >= 0)) &&
+        (!('approvalStatus' in d) || d.approvalStatus in ['PENDING', 'APPROVED', 'REJECTED']) &&
+        (!('status' in d) || d.status == null || d.status in ['PENDING', 'APPROVED', 'REJECTED', 'SUSPENDED', 'ACTIVE', 'INACTIVE']) &&
+        (!('isVerified' in d) || d.isVerified is bool) &&
+        (!('isOpen' in d) || d.isOpen is bool) &&
+        (!('isActive' in d) || d.isActive is bool) &&
+        (!('amenities' in d) || d.amenities == null || (d.amenities is list && d.amenities.size() <= 50)) &&
+        (!('verifiedFacilities' in d) || d.verifiedFacilities == null || (d.verifiedFacilities is list && d.verifiedFacilities.size() <= 50)) &&
+        (!('bankingDetails' in d) || d.bankingDetails == null || (d.bankingDetails is map && d.bankingDetails.keys().size() <= 20)) &&
+        (!('createdAt' in d) || d.createdAt == null || d.createdAt is int || d.createdAt is string || (d.createdAt is timestamp && d.createdAt <= request.time)) &&
+        (!('updatedAt' in d) || d.updatedAt == null || d.updatedAt is int || (d.updatedAt is timestamp && d.updatedAt <= request.time));
+    }
+
+    function isValidWorkshopService(workshopId) {
+      let d = request.resource.data;
+      return d.keys().hasOnly([
+          'id', 'workshopId', 'categoryId', 'name', 'description',
+          'durationMinutes', 'standardPrice', 'offerPrice', 'effectivePrice',
+          'isAvailable', 'approvalStatus', 'rejectionReason', 'isDeleted',
+          'createdAt', 'updatedAt'
+        ]) &&
+        d.name is string && d.name.size() >= 2 && d.name.size() <= 120 &&
+        d.categoryId is string && d.categoryId.size() >= 1 && d.categoryId.size() <= 64 &&
+        d.standardPrice is int && d.standardPrice >= 0 && d.standardPrice <= 1000000 &&
+        d.durationMinutes is int && d.durationMinutes >= 5 && d.durationMinutes <= 14400 &&
+        (!('id' in d) || (d.id is string && d.id.size() <= 128)) &&
+        (!('workshopId' in d) || d.workshopId == workshopId) &&
+        (!('description' in d) || d.description == null || (d.description is string && d.description.size() <= 1000)) &&
+        (!('offerPrice' in d) || d.offerPrice == null || (d.offerPrice is int && d.offerPrice >= 0 && d.offerPrice <= d.standardPrice)) &&
+        (!('effectivePrice' in d) || (d.effectivePrice is int && d.effectivePrice >= 0 && d.effectivePrice <= d.standardPrice)) &&
+        (!('isAvailable' in d) || d.isAvailable is bool) &&
+        (!('isDeleted' in d) || d.isDeleted is bool) &&
+        (!('approvalStatus' in d) || d.approvalStatus in ['PENDING', 'APPROVED', 'REJECTED']) &&
+        (!('rejectionReason' in d) || d.rejectionReason == null || (d.rejectionReason is string && d.rejectionReason.size() <= 500)) &&
+        (!('createdAt' in d) || d.createdAt == null || (d.createdAt is timestamp && d.createdAt <= request.time)) &&
+        (!('updatedAt' in d) || d.updatedAt == null || (d.updatedAt is timestamp && d.updatedAt <= request.time));
+    }
+
+    function isValidWorkshopPartnerUpdate() {
+      let d = request.resource.data;
+      let affected = d.diff(resource.data).affectedKeys();
+      return affected.hasOnly([
+          'name', 'ownerName', 'phone', 'email',
+          'address', 'locality', 'city', 'state', 'pincode',
+          'latitude', 'longitude', 'distanceKm', 'geohash', 'startingPrice',
+          'isOpen', 'isActive', 'isDoorstepAvailable',
+          'openingHours', 'weeklyHolidays', 'about', 'amenities', 'verifiedFacilities', 'categories',
+          'services', 'offers', 'activeOfferText',
+          'gstNumber', 'isGstUnregistered', 'unsettledEarnings',
+          'bankingDetails', 'registrationDate',
+          'logoBase64', 'logoUrl', 'allowNegativeStock', 'upiId',
+          'workingDays', 'availableTimeSlots', 'disabledTimeSlots', 'holidayDates',
+          'updatedAt'
+        ]) &&
+        (!('name' in affected) || (d.name is string && d.name.size() >= 2 && d.name.size() <= 120)) &&
+        (!('logoBase64' in affected) || d.logoBase64 == null || (d.logoBase64 is string && d.logoBase64.size() <= 900000)) &&
+        (!('latitude' in affected) || (d.latitude is number && d.latitude >= -90 && d.latitude <= 90)) &&
+        (!('longitude' in affected) || (d.longitude is number && d.longitude >= -180 && d.longitude <= 180)) &&
+        (!('startingPrice' in affected) || (d.startingPrice is number && d.startingPrice >= 0)) &&
+        (!('isOpen' in affected) || d.isOpen is bool) &&
+        (!('isActive' in affected) || d.isActive is bool) &&
+        (!('isDoorstepAvailable' in affected) || d.isDoorstepAvailable is bool) &&
+        (!('amenities' in affected) || d.amenities == null || (d.amenities is list && d.amenities.size() <= 50)) &&
+        (!('verifiedFacilities' in affected) || d.verifiedFacilities == null || (d.verifiedFacilities is list && d.verifiedFacilities.size() <= 50)) &&
+        (!('bankingDetails' in affected) || d.bankingDetails == null || (d.bankingDetails is map && d.bankingDetails.keys().size() <= 20)) &&
+        (!('unsettledEarnings' in affected) || (d.unsettledEarnings is int && d.unsettledEarnings >= 0 && d.unsettledEarnings <= resource.data.get('unsettledEarnings', 0))) &&
+        (!('updatedAt' in affected) || d.updatedAt == null || d.updatedAt is int || (d.updatedAt is timestamp && d.updatedAt <= request.time));
+    }
+
+    match /workshops/{workshopId} {
+      allow get: if isValidId(workshopId);
+      allow list: if true;
+      allow create: if isAuthenticated() && isValidId(workshopId) && isValidWorkshop() && (
+        isAdmin() ||
+        (request.resource.data.get('ownerUserId', '') == request.auth.uid &&
+         request.resource.data.get('approvalStatus', 'PENDING') == 'PENDING' &&
+         request.resource.data.get('status', 'PENDING') == 'PENDING' &&
+         request.resource.data.get('isVerified', false) == false)
+      );
+      allow update: if isAuthenticated() && isValidId(workshopId) && (
+        (isAdmin() && incoming().keys().size() <= 120) ||
+        (isValidWorkshopPartnerUpdate() && (
+          matchesWorkshopOwnerData(resource.data) ||
+          (tokenRole() in ['partner', 'WORKSHOP_PARTNER'] && tokenWorkshopId() == workshopId) ||
+          (hasUserDoc() &&
+           userDocData().get('role', '') in ['partner', 'WORKSHOP_PARTNER'] &&
+           userDocData().get('workshopId', '') == workshopId &&
+           userDocData().get('isStaffAccount', false) != true) ||
+          isDirectManager(workshopId) ||
+          isLinkedManager(workshopId)
+        ))
+      );
+      allow delete: if isAuthenticated() && isValidId(workshopId) && isAdmin();
+
+      match /services/{serviceId} {
+        allow get: if isValidId(workshopId) && isValidId(serviceId);
+        allow list: if isValidId(workshopId);
+        allow create: if isAuthenticated() && isValidId(workshopId) && isValidId(serviceId) &&
+          isValidWorkshopService(workshopId) &&
+          exists(/databases/$(database)/documents/workshops/$(workshopId)) &&
+          isOwnerOrManager(workshopId);
+        allow update: if isAuthenticated() && isValidId(workshopId) && isValidId(serviceId) &&
+          isValidWorkshopService(workshopId) && (
+            isAdmin() ||
+            ((isPartner(workshopId) || isDirectManager(workshopId) || isLinkedManager(workshopId)) &&
+             isImmutableIfPresent('createdAt') &&
+             isImmutableIfPresent('workshopId') &&
+             incoming().diff(existing()).affectedKeys().hasOnly([
+               'categoryId', 'name', 'description', 'durationMinutes',
+               'standardPrice', 'offerPrice', 'effectivePrice',
+               'isAvailable', 'approvalStatus', 'rejectionReason', 'isDeleted',
+               'updatedAt'
+             ]))
+          );
+        allow delete: if isAuthenticated() && isValidId(workshopId) && isValidId(serviceId) && isOwnerOrManager(workshopId);
+      }
+
+      match /offers/{offerId} {
+        allow get: if isValidId(workshopId) && isValidId(offerId);
+        allow list: if isValidId(workshopId);
+        allow create: if isAuthenticated() && isValidId(workshopId) && isValidId(offerId) &&
+          exists(/databases/$(database)/documents/workshops/$(workshopId)) &&
+          (isAdmin() || isOwnerOrManager(workshopId)) &&
+          incoming().keys().size() <= 40;
+        allow update: if isAuthenticated() && isValidId(workshopId) && isValidId(offerId) &&
+          (isAdmin() || isOwnerOrManager(workshopId)) &&
+          incoming().keys().size() <= 40;
+        allow delete: if isAuthenticated() && isValidId(workshopId) && isValidId(offerId) &&
+          (isAdmin() || isOwnerOrManager(workshopId));
+      }
+
+      match /counters/{counterId} {
+        allow read, write: if isAdmin() || isWorkshopStaff(workshopId);
+      }
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. Bookings: Customers see/create/update their own; Workshop staff see theirs
+    // -------------------------------------------------------------------------
+    function isValidBooking() {
+      let d = request.resource.data;
+      return (!('customerId' in d) || (d.customerId is string && d.customerId.size() >= 1 && d.customerId.size() <= 128)) &&
+        (!('workshopId' in d) || (d.workshopId is string && d.workshopId.size() >= 1 && d.workshopId.size() <= 128)) &&
+        (!('totalAmount' in d) || (d.totalAmount is number && d.totalAmount >= 0)) &&
+        (!('paidAmount' in d) || (d.paidAmount is number && d.paidAmount >= 0)) &&
+        isValidOptionalTimestamp(d, 'createdAt') &&
+        isValidOptionalTimestamp(d, 'updatedAt');
+    }
+
+    match /bookings/{bookingId} {
+      allow get: if isAuthenticated() && isValidId(bookingId) && (
+        isAdmin() ||
+        request.auth.uid == existing().get('customerId', '') ||
+        isWorkshopStaff(existing().get('workshopId', ''))
+      );
+      allow list: if isAuthenticated() && (
+        isAdmin() ||
+        request.auth.uid == existing().get('customerId', '') ||
+        isWorkshopStaff(existing().get('workshopId', ''))
+      );
+      allow create: if isAuthenticated() && isValidId(bookingId) && isValidBooking() && (
+        isAdmin() ||
+        request.auth.uid == incoming().get('customerId', '') ||
+        isWorkshopStaff(incoming().get('workshopId', ''))
+      );
+      allow update: if isAuthenticated() && isValidId(bookingId) && isValidBooking() && (
+        isAdmin() ||
+        (request.auth.uid == existing().get('customerId', '') &&
+         incoming().get('customerId', '') == existing().get('customerId', '') &&
+         isImmutableIfPresent('createdAt') && (
+          (!('isPaid' in incoming()) || incoming().isPaid == existing().get('isPaid', false)) &&
+          (!('paymentStatus' in incoming()) || incoming().paymentStatus == existing().get('paymentStatus', '')) &&
+          (!('paidAmount' in incoming()) || incoming().paidAmount == existing().get('paidAmount', 0))
+        )) ||
+        isWorkshopStaff(existing().get('workshopId', ''))
+      );
+      allow delete: if isValidId(bookingId) && (isAdmin() || isOwnerOrManager(existing().get('workshopId', '')));
+    }
+
+    // -------------------------------------------------------------------------
+    // 5. Job Cards: Scoped strictly by workshopId & technician
+    // -------------------------------------------------------------------------
+    match /jobCards/{jobCardId} {
+      allow read: if isAuthenticated() && (
+        isAdmin() ||
+        (isWorkshopStaff(existing().get('workshopId', '')) && (
+          !hasEmployeeDoc(existing().get('workshopId', '')) ||
+          !(employeeRole(existing().get('workshopId', '')) in ['TECHNICIAN', 'Technician', 'technician']) ||
+          existing().get('technicianId', '') == request.auth.uid ||
+          existing().get('technicianId', '') == ''
+        )) ||
+        (existing().get('customerId', '') != "" && request.auth.uid == existing().get('customerId', ''))
+      );
+      allow create: if isAuthenticated() && (isAdmin() || isWorkshopStaff(incoming().get('workshopId', '')));
+      allow update: if isAuthenticated() && (
+        isAdmin() ||
+        isWorkshopStaff(existing().get('workshopId', '')) ||
+        (existing().get('customerId', '') != "" && request.auth.uid == existing().get('customerId', ''))
+      );
+      allow delete: if isAdmin() || isOwnerOrManager(existing().get('workshopId', ''));
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. Workshop Customers (CRM)
+    // -------------------------------------------------------------------------
+    match /workshopCustomers/{customerId} {
+      allow read: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+      allow create: if isAuthenticated() && (isAdmin() || isWorkshopStaff(incoming().get('workshopId', '')));
+      allow update: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+      allow delete: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+    }
+
+    // -------------------------------------------------------------------------
+    // 7. Inventory & Spares
+    // -------------------------------------------------------------------------
+    match /inventory/{partId} {
+      allow read: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+      allow create: if isAuthenticated() && (isAdmin() || isWorkshopStaff(incoming().get('workshopId', '')));
+      allow update: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+      allow delete: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+    }
+
+    match /inventoryItems/{partId} {
+      allow read: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+      allow create: if isAuthenticated() && (isAdmin() || isWorkshopStaff(incoming().get('workshopId', '')));
+      allow update: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+      allow delete: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+    }
+
+    match /spareParts/{partId} {
+      allow read: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+      allow create: if isAuthenticated() && (isAdmin() || isWorkshopStaff(incoming().get('workshopId', '')));
+      allow update: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+      allow delete: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+    }
+
+    // -------------------------------------------------------------------------
+    // 8. Stock Movements: Scoped by workshopId, immutable audit entries
+    // -------------------------------------------------------------------------
+    match /stockMovements/{movementId} {
+      allow read: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+      allow create: if isAuthenticated() && (isAdmin() || isWorkshopStaff(incoming().get('workshopId', '')));
+      allow update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 9. Suppliers, Purchase Orders & Goods Receipts
+    // -------------------------------------------------------------------------
+    match /suppliers/{supplierId} {
+      allow read: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+      allow create: if isAuthenticated() && (isAdmin() || isWorkshopStaff(incoming().get('workshopId', '')));
+      allow update: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+      allow delete: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+    }
+
+    match /purchaseOrders/{poId} {
+      allow read: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+      allow create: if isAuthenticated() && (isAdmin() || isWorkshopStaff(incoming().get('workshopId', '')));
+      allow update: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+      allow delete: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+    }
+
+    match /goodsReceipts/{grnId} {
+      allow read: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+      allow create: if isAuthenticated() && (isAdmin() || isWorkshopStaff(incoming().get('workshopId', '')));
+      allow update: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+      allow delete: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+    }
+
+    match /supplierPayments/{paymentId} {
+      allow read: if isAuthenticated() && (isAdmin() || isOwnerOrManager(existing().get('workshopId', '')));
+      allow create: if isAuthenticated() && (isAdmin() || isOwnerOrManager(incoming().get('workshopId', '')));
+      allow update: if isAuthenticated() && (isAdmin() || isOwnerOrManager(existing().get('workshopId', '')));
+      allow delete: if isAuthenticated() && (isAdmin() || isOwnerOrManager(existing().get('workshopId', '')));
+    }
+
+    // -------------------------------------------------------------------------
+    // 10. Financials: Expenses
+    // -------------------------------------------------------------------------
+    match /expenses/{expenseId} {
+      allow read: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+      allow create: if isAuthenticated() && (
+        isAdmin() ||
+        isOwnerOrManager(incoming().get('workshopId', '')) ||
+        isAccountant(incoming().get('workshopId', ''))
+      );
+      allow update: if isAuthenticated() && (
+        isAdmin() ||
+        ((isOwnerOrManager(existing().get('workshopId', '')) || isAccountant(existing().get('workshopId', ''))) &&
+         incoming().get('workshopId', '') == existing().get('workshopId', ''))
+      );
+      allow delete: if isAuthenticated() && (
+        isAdmin() ||
+        isOwnerOrManager(existing().get('workshopId', '')) ||
+        isAccountant(existing().get('workshopId', ''))
+      );
+    }
+
+    match /workshopExpenses/{expenseId} {
+      allow read: if isAuthenticated() && (isAdmin() || isAccountant(existing().get('workshopId', '')));
+      allow create: if isAuthenticated() && (
+        isAdmin() ||
+        isOwnerOrManager(incoming().get('workshopId', '')) ||
+        isAccountant(incoming().get('workshopId', ''))
+      );
+      allow update: if isAuthenticated() && (
+        isAdmin() ||
+        ((isOwnerOrManager(existing().get('workshopId', '')) || isAccountant(existing().get('workshopId', ''))) &&
+         incoming().get('workshopId', '') == existing().get('workshopId', ''))
+      );
+      allow delete: if isAuthenticated() && (
+        isAdmin() ||
+        isOwnerOrManager(existing().get('workshopId', '')) ||
+        isAccountant(existing().get('workshopId', ''))
+      );
+    }
+
+    // -------------------------------------------------------------------------
+    // 11. Invoices & Payments
+    // -------------------------------------------------------------------------
+    match /invoices/{invoiceId} {
+      allow read: if isAuthenticated() && (
+        isAdmin() ||
+        isWorkshopStaff(existing().get('workshopId', '')) ||
+        (existing().get('customerId', '') != "" && request.auth.uid == existing().get('customerId', ''))
+      );
+      allow create: if isAuthenticated() && (isAdmin() || isWorkshopStaff(incoming().get('workshopId', '')));
+      allow update: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+      allow delete: if isAuthenticated() && (isAdmin() || isOwnerOrManager(existing().get('workshopId', '')));
+    }
+
+    match /payments/{paymentId} {
+      allow read: if isAuthenticated() && (
+        isAdmin() ||
+        isWorkshopStaff(existing().get('workshopId', '')) ||
+        (existing().get('customerId', '') != "" && request.auth.uid == existing().get('customerId', ''))
+      );
+      allow create: if isAuthenticated() && (
+        isAdmin() ||
+        isWorkshopStaff(incoming().get('workshopId', '')) ||
+        (incoming().get('customerId', '') != "" && request.auth.uid == incoming().get('customerId', ''))
+      );
+      allow update: if isAdmin() || isOwnerOrManager(existing().get('workshopId', ''));
+      allow delete: if false;
+    }
+
+    match /paymentOrders/{orderId} {
+      allow read: if isAuthenticated() && (isAdmin() || request.auth.uid == existing().get('userId', ''));
+      allow write: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 12. Digital Estimates
+    // -------------------------------------------------------------------------
+    match /estimates/{estimateId} {
+      allow read: if isAuthenticated() && (
+        isAdmin() ||
+        isWorkshopStaff(existing().get('workshopId', '')) ||
+        (existing().get('customerId', '') != "" && request.auth.uid == existing().get('customerId', ''))
+      );
+      allow create: if isAuthenticated() && (
+        isAdmin() ||
+        isWorkshopStaff(incoming().get('workshopId', '')) ||
+        (incoming().get('customerId', '') != "" && request.auth.uid == incoming().get('customerId', ''))
+      );
+      allow update: if isAuthenticated() && (
+        isAdmin() ||
+        isWorkshopStaff(existing().get('workshopId', '')) ||
+        (existing().get('customerId', '') != "" && request.auth.uid == existing().get('customerId', ''))
+      );
+      allow delete: if isAdmin() || isOwnerOrManager(existing().get('workshopId', ''));
+    }
+
+    // -------------------------------------------------------------------------
+    // 13. HRMS: Workshop Employees, Attendance & Leaves
+    // -------------------------------------------------------------------------
+    match /workshopEmployees/{employeeId} {
+      allow read: if isAuthenticated() && (
+        isAdmin() ||
+        request.auth.uid == employeeId ||
+        existing().get('authUid', '') == request.auth.uid ||
+        (tokenEmail() != '' && existing().get('email', '').lower() == tokenEmail().lower()) ||
+        (tokenPhone() != '' && existing().get('phone', '') in [tokenPhone(), tokenPhone().replace('\\+91', '')]) ||
+        isWorkshopStaff(existing().get('workshopId', ''))
+      );
+      allow create: if isAuthenticated() && (isAdmin() || isOwnerOrManager(incoming().get('workshopId', '')));
+      allow update: if isAuthenticated() && (
+        isAdmin() ||
+        isOwnerOrManager(existing().get('workshopId', '')) ||
+        (incoming().diff(existing()).affectedKeys().hasOnly(['authUid', 'lastLoginAt', 'updatedAt']) &&
+         incoming().get('authUid', '') == request.auth.uid &&
+         (existing().get('authUid', '') == request.auth.uid ||
+          (tokenEmail() != '' && existing().get('email', '').lower() == tokenEmail().lower()) ||
+          (tokenPhone() != '' && existing().get('phone', '') in [tokenPhone(), tokenPhone().replace('\\+91', '')])))
+      );
+      allow delete: if isAuthenticated() && (isAdmin() || isOwnerOrManager(existing().get('workshopId', '')));
+    }
+
+    // Real-time Staff Cloud Login Directory (maps email/phone -> workshopId & employeeDocId)
+    match /staff_access/{accessKey} {
+      allow get: if isAuthenticated() && (
+        isAdmin() ||
+        isOwnerOrManager(existing().get('workshopId', '')) ||
+        existing().get('authUid', '') == request.auth.uid ||
+        (tokenEmail() != '' && accessKey == 'email_' + safeEmailKey(tokenEmail())) ||
+        (request.auth.token.get('phone_number', '') != '' &&
+         (accessKey == 'phone_' + request.auth.token.get('phone_number', '') ||
+          accessKey == 'phone_' + request.auth.token.get('phone_number', '').replace('\\+91', '')))
+      );
+      allow list: if isAuthenticated() && (
+        isAdmin() ||
+        isOwnerOrManager(existing().get('workshopId', ''))
+      );
+      allow create: if isAuthenticated() && (
+        isAdmin() ||
+        isOwnerOrManager(incoming().get('workshopId', ''))
+      );
+      allow update: if isAuthenticated() && (
+        isAdmin() ||
+        isOwnerOrManager(existing().get('workshopId', '')) ||
+        (incoming().diff(existing()).affectedKeys().hasOnly(['authUid', 'lastLoginAt', 'updatedAt']) &&
+         incoming().get('authUid', '') == request.auth.uid &&
+         ((tokenEmail() != '' && accessKey == 'email_' + safeEmailKey(tokenEmail())) ||
+          (request.auth.token.get('phone_number', '') != '' &&
+           (accessKey == 'phone_' + request.auth.token.get('phone_number', '') ||
+            accessKey == 'phone_' + request.auth.token.get('phone_number', '').replace('\\+91', '')))))
+      );
+      allow delete: if isAuthenticated() && (
+        isAdmin() ||
+        isOwnerOrManager(existing().get('workshopId', ''))
+      );
+    }
+
+    match /dailyAttendance/{recordId} {
+      allow read: if isAuthenticated() && (
+        isAdmin() ||
+        request.auth.uid == existing().get('employeeId', '') ||
+        isWorkshopStaff(existing().get('workshopId', ''))
+      );
+      allow create: if isAuthenticated() && (isAdmin() || isWorkshopStaff(incoming().get('workshopId', '')));
+      allow update: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+      allow delete: if isAuthenticated() && (isAdmin() || isOwnerOrManager(existing().get('workshopId', '')));
+    }
+
+    match /leaveApplications/{leaveId} {
+      allow read: if isAuthenticated() && (
+        isAdmin() ||
+        request.auth.uid == existing().get('employeeId', '') ||
+        isWorkshopStaff(existing().get('workshopId', ''))
+      );
+      allow create: if isAuthenticated() && (
+        isAdmin() ||
+        request.auth.uid == incoming().get('employeeId', '') ||
+        isWorkshopStaff(incoming().get('workshopId', ''))
+      );
+      allow update: if isAuthenticated() && (
+        isAdmin() ||
+        ((request.auth.uid == existing().get('employeeId', '') ||
+          isWorkshopStaff(existing().get('workshopId', ''))) &&
+         (existing().get('workshopId', '') == '' || incoming().get('workshopId', '') == existing().get('workshopId', '')))
+      );
+      allow delete: if isAuthenticated() && (isAdmin() || request.auth.uid == existing().get('employeeId', '') || isOwnerOrManager(existing().get('workshopId', '')));
+    }
+
+    // -------------------------------------------------------------------------
+    // 14. CRM Leads, Inquiries & Feedbacks
+    // -------------------------------------------------------------------------
+    match /customerInquiries/{inquiryId} {
+      allow read: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+      allow create: if isAuthenticated() && (isAdmin() || isWorkshopStaff(incoming().get('workshopId', '')));
+      allow update: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+      allow delete: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+    }
+
+    match /serviceReminderLeads/{reminderId} {
+      allow read: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+      allow create: if isAuthenticated() && (isAdmin() || isWorkshopStaff(incoming().get('workshopId', '')));
+      allow update: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+      allow delete: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+    }
+
+    match /customerFeedbacks/{feedbackId} {
+      allow read: if isAuthenticated() && (
+        isAdmin() ||
+        isWorkshopStaff(existing().get('workshopId', '')) ||
+        existing().get('customerId', '') == request.auth.uid
+      );
+      allow create: if isAuthenticated() && (
+        isAdmin() ||
+        incoming().get('customerId', '') == request.auth.uid ||
+        isWorkshopStaff(incoming().get('workshopId', ''))
+      );
+      allow update: if isAuthenticated() && (
+        isAdmin() ||
+        (isWorkshopStaff(existing().get('workshopId', '')) &&
+         incoming().get('workshopId', '') == existing().get('workshopId', ''))
+      );
+      allow delete: if isAdmin() || isOwnerOrManager(existing().get('workshopId', ''));
+    }
+
+    // -------------------------------------------------------------------------
+    // 15. Workshop Bays & Live Floor
+    // -------------------------------------------------------------------------
+    match /workshopBays/{bayId} {
+      allow read: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+      allow create: if isAuthenticated() && (isAdmin() || isWorkshopStaff(incoming().get('workshopId', '')));
+      allow update: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+      allow delete: if isAuthenticated() && (isAdmin() || isWorkshopStaff(existing().get('workshopId', '')));
+    }
+
+    // -------------------------------------------------------------------------
+    // 16. Odometer Readings
+    // -------------------------------------------------------------------------
+    match /odometerReadings/{readingId} {
+      allow read: if isAuthenticated() && (
+        isAdmin() ||
+        request.auth.uid == existing().get('customerId', '') ||
+        isWorkshopStaff(existing().get('workshopId', ''))
+      );
+      allow create: if isAuthenticated() && (
+        isAdmin() ||
+        request.auth.uid == incoming().get('customerId', '') ||
+        isWorkshopStaff(incoming().get('workshopId', ''))
+      );
+      allow update: if isAuthenticated() && (
+        isAdmin() ||
+        request.auth.uid == existing().get('customerId', '') ||
+        isWorkshopStaff(existing().get('workshopId', ''))
+      );
+      allow delete: if isAdmin();
+    }
+
+    // -------------------------------------------------------------------------
+    // 17. Audit Events: Immutable audit log
+    // -------------------------------------------------------------------------
+    match /auditEvents/{eventId} {
+      allow read: if isAuthenticated() && (isAdmin() || isOwnerOrManager(existing().get('workshopId', '')));
+      allow create: if isAuthenticated() && (isAdmin() || isWorkshopStaff(incoming().get('workshopId', '')));
+      allow update, delete: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 18-24. Server & Platform Internal Collections
+    // -------------------------------------------------------------------------
+    match /phoneOtps/{phone} {
+      allow read, write: if false;
+    }
+
+    match /config/{configId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    match /coupons/{couponId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin();
+    }
+
+    match /wallets/{userId} {
+      allow read: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+      allow create, update: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+      allow delete: if isAdmin();
+
+      match /transactions/{txId} {
+        allow read: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+        allow create: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+        allow update, delete: if isAdmin();
+      }
+
+      match /scratchCards/{cardId} {
+        allow read: if isAuthenticated() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+        allow create, update: if isAuthenticated() && isValidId(userId) && (request.auth.uid == userId || isAdmin()) && incoming().keys().size() <= 30;
+        allow delete: if isAdmin();
+      }
+    }
+
+    match /settlements/{settlementId} {
+      allow read: if isAuthenticated() && (isAdmin() || isOwnerOrManager(existing().get('workshopId', '')));
+      allow create, update: if isAdmin();
+      allow delete: if false;
+    }
+
+    match /settlementWithdrawals/{withdrawalId} {
+      allow read: if isAuthenticated() && (isAdmin() || isOwnerOrManager(existing().get('workshopId', '')));
+      allow create: if isAuthenticated() && (isAdmin() || isOwnerOrManager(incoming().get('workshopId', '')));
+      allow update, delete: if isAdmin();
+    }
+
+    match /adminAuditLogs/{logId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /counters/{counterId} {
+      allow read, write: if isAdmin();
+    }
+
+    match /webhookEvents/{eventId} {
+      allow read, write: if false;
+    }
+
+    match /vehicleRcCache/{regNumber} {
+      allow read: if isAuthenticated();
+      allow write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // 25. NandhiApp Online Shop & Admin Product Management
+    // -------------------------------------------------------------------------
+    function isValidProduct() {
+      let d = incoming();
+      return d.get('name', '') is string &&
+        d.get('name', '').size() >= 2 &&
+        d.get('name', '').size() <= 160 &&
+        d.get('price', -1) is number &&
+        d.get('price', -1) >= 0 &&
+        (!('mrp' in d) || (d.mrp is number && d.mrp >= 0)) &&
+        (!('stockQty' in d) || (d.stockQty is int && d.stockQty >= 0)) &&
+        d.get('status', 'draft') in ['draft', 'active', 'inactive', 'archived'] &&
+        (!('sellerType' in d) || d.sellerType in ['ADMIN', 'WORKSHOP']) &&
+        (!('workshopId' in d) || d.workshopId == null || (d.workshopId is string && d.workshopId.size() <= 128)) &&
+        (!('categoryId' in d) || d.categoryId == null || (d.categoryId is string && d.categoryId.size() <= 64)) &&
+        (!('createdAt' in d) || d.createdAt == null || d.createdAt is int || (d.createdAt is timestamp && d.createdAt <= request.time)) &&
+        (!('updatedAt' in d) || d.updatedAt == null || d.updatedAt is int || (d.updatedAt is timestamp && d.updatedAt <= request.time));
+    }
+
+    function isValidCartData(uid) {
+      let d = incoming();
+      return d.keys().hasOnly(['uid', 'items', 'couponCode', 'updatedAt']) &&
+        d.get('uid', '') == uid &&
+        d.get('uid', '') == request.auth.uid &&
+        d.get('items', []) is list &&
+        d.get('items', []).size() <= 50 &&
+        (!('couponCode' in d) || d.couponCode == null || (d.couponCode is string && d.couponCode.size() <= 40)) &&
+        isValidOptionalTimestamp(d, 'updatedAt');
+    }
+
+    function isValidShopOrder() {
+      let d = incoming();
+      return d.get('customerId', '') is string &&
+        d.get('customerId', '').size() >= 1 &&
+        d.get('customerId', '').size() <= 128 &&
+        d.get('items', []) is list &&
+        d.get('items', []).size() >= 1 &&
+        d.get('items', []).size() <= 50 &&
+        d.get('subtotal', -1) is number &&
+        d.get('subtotal', -1) >= 0 &&
+        d.get('totalAmount', -1) is number &&
+        d.get('totalAmount', -1) >= 0 &&
+        (!('deliveryCharge' in d) || (d.deliveryCharge is number && d.deliveryCharge >= 0)) &&
+        (!('discountAmount' in d) || (d.discountAmount is number && d.discountAmount >= 0)) &&
+        (!('status' in d) || d.status in ['PLACED', 'CONFIRMED', 'PACKED', 'SHIPPED', 'OUT_FOR_DELIVERY', 'DELIVERED', 'CANCELLED', 'RETURNED']) &&
+        (!('paymentStatus' in d) || d.paymentStatus in ['PENDING', 'PAID', 'FAILED', 'REFUNDED']) &&
+        isValidOptionalTimestamp(d, 'createdAt') &&
+        isValidOptionalTimestamp(d, 'updatedAt');
+    }
+
+    function isValidWishlistData() {
+      return incoming().get('uid', '') == request.auth.uid &&
+        incoming().get('productIds', []) is list &&
+        incoming().get('productIds', []).size() <= 200;
+    }
+
+    function isValidDeliveryAddress(uid) {
+      return incoming().get('uid', '') == uid &&
+        incoming().get('recipientName', '') is string &&
+        incoming().get('recipientName', '').size() >= 2 &&
+        incoming().get('recipientName', '').size() <= 100 &&
+        incoming().get('phone', '') is string &&
+        incoming().get('phone', '').matches('^[6-9][0-9]{9}$') &&
+        incoming().get('line1', '') is string &&
+        incoming().get('line1', '').size() >= 4 &&
+        incoming().get('city', '') is string &&
+        incoming().get('city', '').size() >= 2 &&
+        incoming().get('pincode', '') is string &&
+        incoming().get('pincode', '').matches('^[1-9][0-9]{5}$');
+    }
+
+    function isValidProductCategory() {
+      return incoming().get('name', '') is string &&
+        incoming().get('name', '').size() >= 2 &&
+        incoming().get('name', '').size() <= 80 &&
+        incoming().get('slug', '') is string &&
+        incoming().get('slug', '').size() >= 2 &&
+        incoming().get('isActive', true) is bool;
+    }
+
+    function isValidShopBanner() {
+      return incoming().get('title', '') is string &&
+        incoming().get('title', '').size() >= 2 &&
+        incoming().get('title', '').size() <= 120 &&
+        incoming().get('active', true) is bool;
+    }
+
+    function isValidShopConfig() {
+      return incoming().get('freeDeliveryThreshold', 0) is number &&
+        incoming().get('freeDeliveryThreshold', 0) >= 0 &&
+        incoming().get('standardDeliveryCharge', 0) is number &&
+        incoming().get('standardDeliveryCharge', 0) >= 0;
+    }
+
+    match /products/{productId} {
+      // Non-admin customers can ONLY read active products (status == 'active').
+      // Admins read all; Workshop partners can read their own workshopId products.
+      allow get: if isValidId(productId) && (
+        isAdmin() ||
+        existing().get('status', '') == 'active' ||
+        isPartner(existing().get('workshopId', ''))
+      );
+      allow list: if isAdmin() ||
+        existing().get('status', '') == 'active' ||
+        isPartner(existing().get('workshopId', ''));
+      // Allow Admin or authorized Workshop Partner managing their own workshop catalog.
+      allow create: if isAuthenticated() && isValidId(productId) && isValidProduct() && (
+        isAdmin() || (
+          incoming().get('sellerType', '') == 'WORKSHOP' &&
+          isPartner(incoming().get('workshopId', ''))
+        )
+      );
+      allow update: if isAuthenticated() && isValidId(productId) && isValidProduct() && (
+        isAdmin() || (
+          existing().get('sellerType', '') == 'WORKSHOP' &&
+          incoming().get('sellerType', '') == 'WORKSHOP' &&
+          existing().get('workshopId', '') == incoming().get('workshopId', '') &&
+          isPartner(incoming().get('workshopId', ''))
+        )
+      );
+      allow delete: if isAuthenticated() && isValidId(productId) && (
+        isAdmin() || (
+          existing().get('sellerType', '') == 'WORKSHOP' &&
+          isPartner(existing().get('workshopId', ''))
+        )
+      );
+    }
+
+    match /productReviews/{reviewId} {
+      allow read: if true;
+      allow create: if isAuthenticated() && (isAdmin() || incoming().get('customerId', '') == request.auth.uid);
+      allow update, delete: if isAdmin() || (isAuthenticated() && existing().get('customerId', '') == request.auth.uid);
+    }
+
+    match /productCategories/{categoryId} {
+      allow read: if isAdmin() || existing().get('isActive', false) == true;
+      allow create, update: if isAdmin() && isValidProductCategory();
+      allow delete: if isAdmin();
+    }
+
+    match /banners/{bannerId} {
+      allow read: if isAdmin() || existing().get('active', false) == true;
+      allow create, update: if isAdmin() && isValidShopBanner();
+      allow delete: if isAdmin();
+    }
+
+    // Strict cart isolation: ONLY the authenticated user matching {uid} can read/write/delete.
+    match /carts/{uid} {
+      allow get: if isAuthenticated() && isValidId(uid) && request.auth.uid == uid;
+      allow list: if false;
+      allow create, update: if isAuthenticated() && isValidId(uid) && request.auth.uid == uid && isValidCartData(uid);
+      allow delete: if isAuthenticated() && isValidId(uid) && request.auth.uid == uid;
+    }
+
+    match /wishlists/{uid} {
+      allow read: if isAuthenticated() && request.auth.uid == uid;
+      allow create, update: if isAuthenticated() && request.auth.uid == uid && isValidWishlistData();
+      allow delete: if isAuthenticated() && request.auth.uid == uid;
+    }
+
+    match /addresses/{uid}/items/{addressId} {
+      allow read: if isAuthenticated() && (request.auth.uid == uid || isAdmin());
+      allow create, update: if isAuthenticated() && request.auth.uid == uid && isValidDeliveryAddress(uid);
+      allow delete: if isAuthenticated() && request.auth.uid == uid;
+    }
+
+    match /shopOrders/{orderId} {
+      allow get: if isAuthenticated() && isValidId(orderId) && (
+        isAdmin() ||
+        existing().get('customerId', '') == request.auth.uid ||
+        isPartner(existing().get('sellerWorkshopId', '')) ||
+        (tokenWorkshopId() != '' && existing().get('sellerWorkshopIds', []) is list && tokenWorkshopId() in existing().get('sellerWorkshopIds', []))
+      );
+      allow list: if isAuthenticated() && (
+        isAdmin() ||
+        existing().get('customerId', '') == request.auth.uid ||
+        isPartner(existing().get('sellerWorkshopId', '')) ||
+        (tokenWorkshopId() != '' && existing().get('sellerWorkshopIds', []) is list && tokenWorkshopId() in existing().get('sellerWorkshopIds', []))
+      );
+      allow create: if isAuthenticated() && isValidId(orderId) && isValidShopOrder() && (
+        isAdmin() || incoming().get('customerId', '') == request.auth.uid
+      );
+      allow update: if isAuthenticated() && isValidId(orderId) && isValidShopOrder() && (
+        isAdmin() ||
+        ((isPartner(existing().get('sellerWorkshopId', '')) ||
+          (tokenWorkshopId() != '' && existing().get('sellerWorkshopIds', []) is list && tokenWorkshopId() in existing().get('sellerWorkshopIds', []))) &&
+         isImmutableIfPresent('customerId') &&
+         isImmutableIfPresent('createdAt') &&
+         isImmutableIfPresent('totalAmount') &&
+         isImmutableIfPresent('subtotal')) ||
+        (existing().get('customerId', '') == request.auth.uid &&
+         incoming().get('customerId', '') == request.auth.uid &&
+         isImmutableIfPresent('createdAt') &&
+         isImmutableIfPresent('totalAmount') &&
+         isImmutableIfPresent('subtotal'))
+      );
+      allow delete: if isValidId(orderId) && isAdmin();
+    }
+
+    match /shopConfig/{configId} {
+      allow read: if true;
+      allow create, update: if isAdmin() && isValidShopConfig();
+      allow delete: if false;
+    }
+
+    match /shopStockMovements/{movementId} {
+      allow read, create: if isAdmin();
+      allow update, delete: if false;
+    }
+
+    match /shopInvoices/{orderId} {
+      allow read: if isAuthenticated() && (isAdmin() || existing().get('customerId', '') == request.auth.uid);
+      allow create: if isAuthenticated() && (isAdmin() || incoming().get('customerId', '') == request.auth.uid);
+      allow update, delete: if isAdmin();
+    }
+  }
+}

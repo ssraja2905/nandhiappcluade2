@@ -1,0 +1,17 @@
+<resources>
+    <string name="app_name">NandhiApp</string>
+    <string name="map_view_label">Map View</string>
+    <string name="nearby_service_centers">Nearby Service Centers</string>
+    <string name="center_on_my_location">Center map on my location</string>
+    <string name="fit_all_service_centers">Fit all nearby service centers</string>
+    <string name="enable_gps_prompt">Allow location access to show exact distance from you</string>
+    <string name="use_my_gps">Use GPS</string>
+    <string name="directions_label">Directions</string>
+    <string name="book_slot_label">Book Slot</string>
+    <string name="view_details_label">Details</string>
+    <string name="maps_key_hint">Tap any workshop pin for details or open Google Maps for directions</string>
+    <string name="live_tracking_widget_description">Track your active NandhiApp vehicle service live on your home screen</string>
+    <string name="push_notifications_title">Push Notifications &amp; Live Tracking</string>
+    <string name="privacy_policy_label">Privacy Policy</string>
+    <string name="delete_account_label">Delete Account</string>
+</resources>

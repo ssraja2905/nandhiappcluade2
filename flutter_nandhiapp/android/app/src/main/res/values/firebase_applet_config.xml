@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="firestore_database_id" translatable="false">nandhiapp-prod-db</string>
+    <string name="recaptcha_site_key" translatable="false">6LdVnDYuAAAAAH4k8OlSvHzPZxESBUCGwVMpGH5B</string>
+    <string name="maps_api_key" translatable="false">AIzaSyA5eGluWUSkqUxtS2sfXBpS6n4PG5W_LE4</string>
+</resources>

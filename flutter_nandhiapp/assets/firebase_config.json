@@ -1,0 +1,15 @@
+{
+  "projectId": "kenvira-nandhiapp",
+  "projectNumber": "95313141951",
+  "databaseId": "nandhiapp-prod-db",
+  "storageBucket": "kenvira-nandhiapp.firebasestorage.app",
+  "apiKey": "AIzaSyCi1c7Qo77dYhANsaEkuigpe5VBw4hkRoY",
+  "iosApiKey": "AIzaSyCURIYkqbI-NM4WSxGjVKouaE3bvZZpjTk",
+  "androidAppId": "1:95313141951:android:90f64af4c495c11380660a",
+  "iosAppId": "1:95313141951:ios:d0f48e32d824c67880660a",
+  "webClientId": "95313141951-3se0aeqigmpg97n46kcpi1rgls1bmdou.apps.googleusercontent.com",
+  "recaptchaSiteKey": "6LdVnDYuAAAAAH4k8OlSvHzPZxESBUCGwVMpGH5B",
+  "mapsApiKey": "AIzaSyA5eGluWUSkqUxtS2sfXBpS6n4PG5W_LE4",
+  "razorpayKeyId": "rzp_live_Ts2lnXmuwbsBHn",
+  "iosClientId": "95313141951-a73nf5du1s3pmrve4bu96hsuvdrj933i.apps.googleusercontent.com"
+}

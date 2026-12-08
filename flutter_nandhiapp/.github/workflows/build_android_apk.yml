@@ -1,0 +1,91 @@
+name: Build NandhiApp Android APK & App Bundle
+
+on:
+  workflow_dispatch:
+  push:
+
+jobs:
+  build-android:
+    name: Build Android APK & AAB
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Detect Flutter Project Directory
+        id: detect
+        shell: bash
+        run: |
+          if [ -f "pubspec.yaml" ]; then
+            echo "dir=." >> "$GITHUB_OUTPUT"
+          elif [ -f "flutter_nandhiapp/pubspec.yaml" ]; then
+            echo "dir=flutter_nandhiapp" >> "$GITHUB_OUTPUT"
+          else
+            FOUND=$(find . -maxdepth 3 -name "pubspec.yaml" | head -n 1)
+            if [ -n "$FOUND" ]; then
+              echo "dir=$(dirname "$FOUND")" >> "$GITHUB_OUTPUT"
+            else
+              echo "Error: Could not find pubspec.yaml in repository root or flutter_nandhiapp/"
+              exit 1
+            fi
+          fi
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Ensure Android Runner Scaffolding
+        working-directory: ${{ steps.detect.outputs.dir }}
+        shell: bash
+        run: |
+          if [ ! -f "android/gradlew" ] || [ ! -f "android/gradle/wrapper/gradle-wrapper.jar" ]; then
+            rm -rf /tmp/flutter_scaffold
+            flutter create --no-pub --org com.kenvira --project-name nandhiapp --platforms=android /tmp/flutter_scaffold
+            mkdir -p android/gradle/wrapper
+            if [ ! -f "android/gradle/wrapper/gradle-wrapper.jar" ]; then
+              cp /tmp/flutter_scaffold/android/gradle/wrapper/gradle-wrapper.jar android/gradle/wrapper/ || true
+            fi
+            if [ ! -f "android/gradle/wrapper/gradle-wrapper.properties" ]; then
+              cp /tmp/flutter_scaffold/android/gradle/wrapper/gradle-wrapper.properties android/gradle/wrapper/ || true
+            fi
+            if [ ! -f "android/gradlew" ]; then
+              cp /tmp/flutter_scaffold/android/gradlew android/ || true
+            fi
+            if [ ! -f "android/gradlew.bat" ]; then
+              cp /tmp/flutter_scaffold/android/gradlew.bat android/ || true
+            fi
+            chmod +x android/gradlew || true
+          fi
+
+      - name: Get Dependencies, Analyze & Test
+        working-directory: ${{ steps.detect.outputs.dir }}
+        shell: bash
+        run: |
+          flutter pub get
+          flutter analyze --no-fatal-infos
+          flutter test
+
+      - name: Build Android Release APK & App Bundle
+        working-directory: ${{ steps.detect.outputs.dir }}
+        shell: bash
+        run: |
+          flutter build apk --release
+          flutter build appbundle --release
+
+      - name: Upload Android Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: NandhiApp-Android-Builds
+          path: |
+            ${{ steps.detect.outputs.dir }}/build/app/outputs/flutter-apk/app-release.apk
+            ${{ steps.detect.outputs.dir }}/build/app/outputs/bundle/release/app-release.aab
+          retention-days: 30
