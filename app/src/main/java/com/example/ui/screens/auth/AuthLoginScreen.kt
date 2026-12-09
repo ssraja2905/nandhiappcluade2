@@ -969,6 +969,19 @@ fun AuthLoginScreen(
         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, color = AutomotiveGray),
         textAlign = TextAlign.Center
       )
+
+      Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
+        TextButton(onClick = {
+          runCatching {
+            context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://www.nandhiapp.co.in/privacy")))
+          }
+        }) { Text("Privacy Policy", fontSize = 12.sp) }
+        TextButton(onClick = {
+          runCatching {
+            context.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse("https://www.nandhiapp.co.in/delete-account")))
+          }
+        }) { Text("Delete Account", fontSize = 12.sp) }
+      }
     }
   }
 

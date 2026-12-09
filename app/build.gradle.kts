@@ -19,8 +19,9 @@ android {
     applicationId = "com.kenvira.nandhiapp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 13
-    versionName = "13.0"
+    // AI Studio bumps these on publish; CI can override with VERSION_CODE / VERSION_NAME (Play needs a higher versionCode every upload).
+    versionCode = System.getenv("VERSION_CODE")?.toIntOrNull() ?: 14
+    versionName = System.getenv("VERSION_NAME") ?: "14.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
@@ -74,11 +75,8 @@ android {
   buildTypes {
     release {
       isCrunchPngs = false
-      isMinifyEnabled = true
-      isShrinkResources = true
-      ndk {
-        debugSymbolLevel = "SYMBOL_TABLE"
-      }
+      isMinifyEnabled = false
+      isShrinkResources = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
       signingConfig = signingConfigs.getByName("release")
     }
@@ -95,6 +93,8 @@ android {
   buildFeatures {
     compose = true
     buildConfig = true
+    aidl = false
+    shaders = false
   }
   testOptions {
     unitTests {

@@ -1,0 +1,54 @@
+{
+  "project_info": {
+    "project_number": "95313141951",
+    "project_id": "kenvira-nandhiapp",
+    "storage_bucket": "kenvira-nandhiapp.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:95313141951:android:90f64af4c495c11380660a",
+        "android_client_info": {
+          "package_name": "com.kenvira.nandhiapp"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "95313141951-3ellu4i1bm1b22265t1d5u4p98bmqogo.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.kenvira.nandhiapp",
+            "certificate_hash": "13ee70fc49a97f1fea78ff1799be8109827da364"
+          }
+        },
+        {
+          "client_id": "95313141951-3se0aeqigmpg97n46kcpi1rgls1bmdou.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyCi1c7Qo77dYhANsaEkuigpe5VBw4hkRoY"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "95313141951-3se0aeqigmpg97n46kcpi1rgls1bmdou.apps.googleusercontent.com",
+              "client_type": 3
+            },
+            {
+              "client_id": "95313141951-a73nf5du1s3pmrve4bu96hsuvdrj933i.apps.googleusercontent.com",
+              "client_type": 2,
+              "ios_info": {
+                "bundle_id": "com.kenvira.nandhiapp"
+              }
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

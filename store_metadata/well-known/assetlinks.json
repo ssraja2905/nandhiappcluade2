@@ -1,10 +1,14 @@
 [
   {
-    "relation": ["delegate_permission/common.handle_all_urls"],
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
     "target": {
       "namespace": "android_app",
       "package_name": "com.kenvira.nandhiapp",
-      "sha256_cert_fingerprints": ["REPLACE_WITH_PLAY_APP_SIGNING_SHA256"]
+      "sha256_cert_fingerprints": [
+        "B6:DA:C8:A4:8E:51:67:34:F1:3C:A6:70:52:DF:07:A6:AB:5F:6D:1D:1D:28:4C:88:90:C1:5C:88:73:71:1C:C8"
+      ]
     }
   }
 ]

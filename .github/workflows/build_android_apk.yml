@@ -77,12 +77,46 @@ jobs:
           flutter analyze --no-fatal-infos --no-fatal-warnings
           flutter test
 
+      - name: Prepare release signing key (optional)
+        working-directory: ${{ steps.detect.outputs.dir }}
+        shell: bash
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_PASS: ${{ secrets.ANDROID_STORE_PASSWORD }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KS_KEYPASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KS_B64" ] && [ -n "$KS_PASS" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/upload-keystore.jks"
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/upload-keystore.jks" >> "$GITHUB_ENV"
+            echo "STORE_PASSWORD=$KS_PASS" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=${KS_ALIAS:-upload}" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=${KS_KEYPASS:-$KS_PASS}" >> "$GITHUB_ENV"
+            echo "REQUIRE_RELEASE_SIGNING=true" >> "$GITHUB_ENV"
+            echo "Release signing key loaded."
+          else
+            echo "::warning::No ANDROID_KEYSTORE_BASE64 secret found. The bundle will be DEBUG-signed and Google Play will reject it."
+          fi
+
       - name: Build Android Release APK & App Bundle
         working-directory: ${{ steps.detect.outputs.dir }}
         shell: bash
         run: |
-          flutter build apk --release --split-per-abi --obfuscate --split-debug-info=build/app/outputs/symbols
-          flutter build appbundle --release --obfuscate --split-debug-info=build/app/outputs/symbols
+          BUILD_NUM=$((GITHUB_RUN_NUMBER + 100))
+          flutter build apk --release --split-per-abi --build-number=$BUILD_NUM --obfuscate --split-debug-info=build/app/outputs/symbols
+          flutter build appbundle --release --build-number=$BUILD_NUM --obfuscate --split-debug-info=build/app/outputs/symbols
+
+      - name: Show App Bundle signing certificate
+        working-directory: ${{ steps.detect.outputs.dir }}
+        shell: bash
+        run: |
+          set +e
+          OUT=$(keytool -printcert -jarfile build/app/outputs/bundle/release/app-release.aab 2>&1)
+          echo "$OUT" | grep -E "Owner|SHA1|SHA256"
+          if echo "$OUT" | grep -q "Android Debug"; then
+            echo "::warning::This AAB is signed with the DEBUG key. Upload will fail on Google Play."
+          fi
+          exit 0
 
       - name: Upload Android Artifacts
         uses: actions/upload-artifact@v4
